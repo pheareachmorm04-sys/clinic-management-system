@@ -18,9 +18,10 @@ import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 
 _sync_lock = threading.Lock()
@@ -70,6 +71,8 @@ def _sigv4_request(
     body: bytes = b"",
     content_type: str = "application/octet-stream",
     timeout: int = 30,
+    query_params: Optional[Dict[str, str]] = None,
+    bucket_root: bool = False,
 ) -> Tuple[int, bytes]:
     cfg = get_r2_config()
     if not is_r2_configured():
@@ -79,9 +82,21 @@ def _sigv4_request(
     region = "auto"
     service = "s3"
 
-    full_key = f"{cfg['prefix']}/{rel_key.lstrip('/')}" if cfg["prefix"] else rel_key.lstrip("/")
-    encoded_path = "/" + urllib.parse.quote(f"{cfg['bucket']}/{full_key}", safe="/-_.~")
-    url = f"https://{host}{encoded_path}"
+    if bucket_root:
+        encoded_path = "/" + urllib.parse.quote(cfg["bucket"], safe="/-_.~")
+    else:
+        full_key = f"{cfg['prefix']}/{rel_key.lstrip('/')}" if cfg["prefix"] else rel_key.lstrip("/")
+        encoded_path = "/" + urllib.parse.quote(f"{cfg['bucket']}/{full_key}", safe="/-_.~")
+
+    canonical_qs = ""
+    if query_params:
+        parts = [
+            f"{urllib.parse.quote(str(k), safe='-_.~')}={urllib.parse.quote(str(v), safe='-_.~')}"
+            for k, v in sorted(query_params.items())
+        ]
+        canonical_qs = "&".join(parts)
+
+    url = f"https://{host}{encoded_path}" + (f"?{canonical_qs}" if canonical_qs else "")
 
     now = datetime.now(timezone.utc)
     amz_date = now.strftime("%Y%m%dT%H%M%SZ")
@@ -94,7 +109,7 @@ def _sigv4_request(
     canonical_request = "\n".join([
         method.upper(),
         encoded_path,
-        "",
+        canonical_qs,
         canonical_headers,
         signed_headers,
         payload_hash,
@@ -159,6 +174,49 @@ def r2_delete(rel_key: str) -> bool:
         return False
     status, _ = _sigv4_request("DELETE", rel_key)
     return status in (200, 204, 404)
+
+
+def r2_list_objects(rel_prefix: str = "uploads/") -> List[Dict[str, Any]]:
+    """List objects in Cloudflare R2 under '{prefix}/{rel_prefix}' using S3 ListObjectsV2."""
+    if not is_r2_configured():
+        return []
+    cfg = get_r2_config()
+    full_prefix = f"{cfg['prefix']}/{rel_prefix.lstrip('/')}" if cfg["prefix"] else rel_prefix.lstrip("/")
+    strip_prefix = f"{cfg['prefix']}/" if cfg["prefix"] else ""
+
+    items: List[Dict[str, Any]] = []
+    continuation: Optional[str] = None
+    while True:
+        qp: Dict[str, str] = {"list-type": "2", "prefix": full_prefix}
+        if continuation:
+            qp["continuation-token"] = continuation
+        status, raw = _sigv4_request("GET", "", query_params=qp, bucket_root=True)
+        if status != 200:
+            break
+        root = ET.fromstring(raw)
+        ns = ""
+        if root.tag.startswith("{"):
+            ns = root.tag.split("}")[0] + "}"
+        for elem in root.findall(f"{ns}Contents"):
+            key_el = elem.find(f"{ns}Key")
+            size_el = elem.find(f"{ns}Size")
+            mod_el = elem.find(f"{ns}LastModified")
+            if key_el is None or not key_el.text:
+                continue
+            full_k = key_el.text
+            rel_k = full_k[len(strip_prefix):] if (strip_prefix and full_k.startswith(strip_prefix)) else full_k
+            items.append({
+                "key": rel_k,
+                "size": int(size_el.text) if (size_el is not None and size_el.text) else 0,
+                "last_modified": (mod_el.text or "") if mod_el is not None else "",
+            })
+        trunc_el = root.find(f"{ns}IsTruncated")
+        next_el = root.find(f"{ns}NextContinuationToken")
+        if trunc_el is not None and (trunc_el.text or "").lower() == "true" and next_el is not None and next_el.text:
+            continuation = next_el.text
+        else:
+            break
+    return items
 
 
 def _snapshot_db_bytes(db_path: Path) -> bytes:

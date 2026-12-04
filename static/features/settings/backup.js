@@ -32,14 +32,18 @@ async function renderBackupPage() {
           ? `
             <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px">
               <div style="font-size:13px">
-                Automatic cloud sync is <strong>active</strong>. Every database change and uploaded X-Ray/Scan is mirrored to Cloudflare R2 and auto-restored on Railway restart.
+                Automatic cloud sync is <strong>active</strong>. Database changes sync to Cloudflare R2 automatically, and uploaded X-Rays/Scans/Lab Images are stored directly in R2 (no local disk needed).
                 <div class="muted" style="font-size:12px; margin-top:4px">
                   Last Sync: <strong>${esc(r2.last_sync_at || "Pending first write")}</strong> · Syncs: <strong>${r2.sync_count || 0}</strong>
                   ${r2.last_error ? ` · <span style="color:#D13438">Error: ${esc(r2.last_error)}</span>` : ""}
                 </div>
               </div>
-              <button type="button" id="btnR2SyncNow" class="btn btn-primary btn-sm">&#9729; Sync DB + Images to R2 Now</button>
+              <div style="display:flex; gap:8px; flex-wrap:wrap">
+                <button type="button" id="btnR2CheckUnused" class="btn btn-outline btn-sm">&#128269; Check Unused R2 Images</button>
+                <button type="button" id="btnR2SyncNow" class="btn btn-primary btn-sm">&#9729; Sync Database to R2</button>
+              </div>
             </div>
+            <div id="r2UnusedBox" class="hidden" style="margin-top:12px"></div>
           `
           : `
             <div class="muted" style="font-size:12.5px">
@@ -141,15 +145,80 @@ async function renderBackupPage() {
   if (btnR2Sync) {
     btnR2Sync.addEventListener("click", async () => {
       btnR2Sync.disabled = true;
-      btnR2Sync.textContent = "Syncing...";
+      btnR2Sync.textContent = "Syncing DB...";
       try {
         const res = await api("/api/backup/r2-sync", { method: "POST", body: "{}" });
-        notify(`Synced clinic.db (${formatBytes(res.bytes)}) + ${res.uploads_synced || 0} image/file(s) to Cloudflare R2!`);
+        notify(`Synced clinic.db (${formatBytes(res.bytes)}) to Cloudflare R2!`);
         await renderBackupPage();
       } catch (err) {
         notify(err.message, "error");
         btnR2Sync.disabled = false;
-        btnR2Sync.textContent = "☁ Sync DB + Images to R2 Now";
+        btnR2Sync.textContent = "☁ Sync Database to R2";
+      }
+    });
+  }
+
+  const btnR2Check = document.getElementById("btnR2CheckUnused");
+  if (btnR2Check) {
+    btnR2Check.addEventListener("click", async () => {
+      btnR2Check.disabled = true;
+      btnR2Check.textContent = "Checking R2...";
+      try {
+        const res = await api("/api/backup/r2-unused");
+        const box = document.getElementById("r2UnusedBox");
+        box.classList.remove("hidden");
+        if (!res.unused_count) {
+          box.innerHTML = `
+            <div class="appt-summary-strip" style="background:#F1FAF1; border-color:#C8E6C9">
+              <span><strong>&#10003; Clean!</strong> All ${res.total_r2_images} image(s) in R2 are currently used in the database.</span>
+            </div>
+          `;
+        } else {
+          box.innerHTML = `
+            <div class="appt-order-banner" style="margin:0">
+              <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px">
+                <div>
+                  <div class="appt-order-label">Found ${res.unused_count} Unused Image(s) in Cloudflare R2 (${formatBytes(res.unused_bytes)})</div>
+                  <div class="muted" style="font-size:12px">Total in R2: ${res.total_r2_images} · Referenced in DB: ${res.used_images} · Orphan/Unused: ${res.unused_count}</div>
+                </div>
+                <button type="button" id="btnR2DeleteUnused" class="btn btn-danger btn-sm">&#128465; Delete ${res.unused_count} Unused from R2</button>
+              </div>
+              <table class="appt-mini-table">
+                <thead><tr><th>Unused R2 Path</th><th>Size</th><th>Last Modified</th></tr></thead>
+                <tbody>
+                  ${res.unused_files
+                    .slice(0, 30)
+                    .map((f) => `<tr><td><code>${esc(f.key)}</code></td><td>${formatBytes(f.size)}</td><td class="muted">${esc((f.last_modified || "").slice(0, 19).replace("T", " "))}</td></tr>`)
+                    .join("")}
+                </tbody>
+              </table>
+            </div>
+          `;
+          document.getElementById("btnR2DeleteUnused").addEventListener("click", async () => {
+            if (!confirm(`Permanently delete ${res.unused_count} unused image(s) (${formatBytes(res.unused_bytes)}) from Cloudflare R2?`)) return;
+            const delBtn = document.getElementById("btnR2DeleteUnused");
+            delBtn.disabled = true;
+            delBtn.textContent = "Deleting...";
+            try {
+              const delRes = await api("/api/backup/r2-cleanup", { method: "POST", body: "{}" });
+              notify(`Deleted ${delRes.deleted_count} unused image(s) from R2 (freed ${formatBytes(delRes.freed_bytes)}).`);
+              box.innerHTML = `
+                <div class="appt-summary-strip" style="background:#F1FAF1; border-color:#C8E6C9">
+                  <span><strong>&#10003; Cleaned!</strong> Deleted ${delRes.deleted_count} unused image(s) from R2 (freed ${formatBytes(delRes.freed_bytes)}).</span>
+                </div>
+              `;
+            } catch (err) {
+              notify(err.message, "error");
+              delBtn.disabled = false;
+              delBtn.textContent = `🗑 Delete ${res.unused_count} Unused from R2`;
+            }
+          });
+        }
+      } catch (err) {
+        notify(err.message, "error");
+      } finally {
+        btnR2Check.disabled = false;
+        btnR2Check.textContent = "🔍 Check Unused R2 Images";
       }
     });
   }

@@ -24,6 +24,7 @@ from .r2_storage import (
     is_r2_configured,
     r2_delete,
     r2_get_bytes,
+    r2_list_objects,
     r2_put_bytes,
     restore_db_from_r2_if_missing,
     schedule_db_sync_to_r2,
@@ -325,6 +326,10 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
                 if not self._require("backup:read"):
                     return
                 self._handle_backup_download(qs)
+            elif path == "/api/backup/r2-unused":
+                if not self._require("backup:read"):
+                    return
+                self._handle_r2_unused_images()
             elif path == "/api/doctors":
                 with db_session(self.db_path) as conn:
                     rows = [
@@ -437,6 +442,10 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
                 if not self._require("backup:write"):
                     return
                 self._handle_r2_sync_now()
+            elif path == "/api/backup/r2-cleanup":
+                if not self._require("backup:write"):
+                    return
+                self._handle_r2_cleanup_unused()
             else:
                 self._send_json({"error": "Endpoint not found"}, HTTPStatus.NOT_FOUND)
         except ValueError as exc:
@@ -2479,15 +2488,60 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
             "r2": get_r2_status(),
         })
 
+    def _collect_referenced_upload_keys(self) -> set:
+        """Return normalized 'uploads/...' keys currently referenced in clinic.db."""
+        used = set()
+        with db_session(self.db_path) as conn:
+            for row in conn.execute("SELECT file_path FROM medical_reports WHERE file_path IS NOT NULL AND file_path != ''").fetchall():
+                rel = str(row["file_path"]).lstrip("/")
+                used.add(rel if rel.startswith("uploads/") else f"uploads/{rel}")
+            for row in conn.execute("SELECT image_path FROM test_results WHERE image_path IS NOT NULL AND image_path != ''").fetchall():
+                rel = str(row["image_path"]).lstrip("/")
+                used.add(rel if rel.startswith("uploads/") else f"uploads/{rel}")
+        branding = self._get_branding()
+        logo = (branding.get("logo_file") or "").strip().lstrip("/")
+        if logo:
+            used.add(logo if logo.startswith("uploads/") else f"uploads/{logo}")
+        return used
+
+    def _handle_r2_unused_images(self) -> None:
+        if not is_r2_configured():
+            raise ValueError("Cloudflare R2 is not configured.")
+        all_objs = r2_list_objects("uploads/")
+        used_keys = self._collect_referenced_upload_keys()
+        unused = [o for o in all_objs if o["key"] not in used_keys]
+        self._send_json({
+            "total_r2_images": len(all_objs),
+            "used_images": len(all_objs) - len(unused),
+            "unused_count": len(unused),
+            "unused_bytes": sum(o["size"] for o in unused),
+            "unused_files": unused,
+        })
+
+    def _handle_r2_cleanup_unused(self) -> None:
+        if not is_r2_configured():
+            raise ValueError("Cloudflare R2 is not configured.")
+        all_objs = r2_list_objects("uploads/")
+        used_keys = self._collect_referenced_upload_keys()
+        unused = [o for o in all_objs if o["key"] not in used_keys]
+        deleted: List[str] = []
+        freed_bytes = 0
+        for obj in unused:
+            if r2_delete(obj["key"]):
+                deleted.append(obj["key"])
+                freed_bytes += obj["size"]
+        self._send_json({
+            "deleted_count": len(deleted),
+            "freed_bytes": freed_bytes,
+            "deleted_keys": deleted,
+        })
+
     def _handle_r2_sync_now(self) -> None:
         if not is_r2_configured():
             raise ValueError("Cloudflare R2 is not configured. Set R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, and R2_BUCKET_NAME.")
         res = sync_db_to_r2(self.db_path)
         if not res.get("synced"):
             raise ValueError(res.get("error") or "Failed to sync database to Cloudflare R2.")
-        up_res = sync_all_uploads_to_r2(UPLOAD_DIR)
-        res["uploads_synced"] = up_res.get("uploaded", 0)
-        res["uploads_bytes"] = up_res.get("bytes", 0)
         self._send_json(res)
 
     def _snapshot_sqlite_bytes(self) -> bytes:
