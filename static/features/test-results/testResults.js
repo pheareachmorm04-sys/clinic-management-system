@@ -324,7 +324,14 @@ async function openAutoScanResultDrawer(defaultPid = "", defaultApptId = "") {
     btn.disabled = true;
     btn.textContent = "Reading report...";
     try {
-      const data = await api("/api/flows/ocr-preview", { method: "POST", body: new FormData(e.target) });
+      const fd = new FormData(e.target);
+      if (typeof compressImageIfNeeded === "function") {
+        const compressed = await compressImageIfNeeded(file, { maxDim: 1800, quality: 0.85, minBytes: 800 * 1024 });
+        if (compressed !== file) {
+          fd.set("file", compressed, compressed.name);
+        }
+      }
+      const data = await api("/api/flows/ocr-preview", { method: "POST", body: fd });
       document.getElementById("scanEngineBadge").textContent = `Engine: ${data.engine}`;
       document.getElementById("scanReviewSection").classList.remove("hidden");
 

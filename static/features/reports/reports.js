@@ -59,7 +59,15 @@ async function openUploadReportModal(defaultPid = "", defaultApptId = "") {
   document.getElementById("uploadReportForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     try {
-      await api("/api/reports", { method: "POST", body: new FormData(e.target) });
+      const fd = new FormData(e.target);
+      const file = fd.get("file");
+      if (file && file.size && typeof compressImageIfNeeded === "function") {
+        const compressed = await compressImageIfNeeded(file, { maxDim: 2000, quality: 0.88, minBytes: 800 * 1024 });
+        if (compressed !== file) {
+          fd.set("file", compressed, compressed.name);
+        }
+      }
+      await api("/api/reports", { method: "POST", body: fd });
       notify("Imaging / medical report uploaded successfully.");
       closeDrawer();
       if (typeof resumeAppointmentDrawerIfPending === "function" && resumeAppointmentDrawerIfPending()) return;
