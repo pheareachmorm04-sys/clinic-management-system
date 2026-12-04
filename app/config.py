@@ -4,6 +4,20 @@ import os
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+
+# Auto-load local .env file if present (gitignored; system/Railway env vars take precedence)
+_env_file = BASE_DIR / ".env"
+if _env_file.exists():
+    for _line in _env_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+        _s = _line.strip()
+        if not _s or _s.startswith("#") or "=" not in _s:
+            continue
+        _k, _v = _s.split("=", 1)
+        _k = _k.strip()
+        _v = _v.strip().strip('"').strip("'")
+        if _k:
+            os.environ.setdefault(_k, _v)
+
 _vol = (os.environ.get("RAILWAY_VOLUME_MOUNT_PATH") or "").strip()
 DATA_DIR = Path(os.environ.get("DATA_DIR") or (_vol if _vol else str(BASE_DIR / "data")))
 UPLOAD_DIR = Path(os.environ.get("UPLOAD_DIR") or (str(Path(_vol) / "uploads") if _vol else str(BASE_DIR / "uploads")))
