@@ -18,6 +18,17 @@
     return `<span class="badge badge-${esc(status)}">${esc(status)}</span>`;
   }
 
+  function patientTypeBadge(pt) {
+    if (!pt) return "—";
+    const cls = pt === "Home" ? "badge-Normal" : "badge-info";
+    return `<span class="badge ${cls}">${esc(pt)}</span>`;
+  }
+
+  function chronicBadge(val) {
+    const clean = String(val || "").trim();
+    return clean ? `<span class="badge badge-Low">${esc(clean)}</span>` : "—";
+  }
+
   const TABLE_SCHEMAS = {
     patients: {
       emptyText: "No matching patients found.",
@@ -26,12 +37,14 @@
         { key: "patient_id", label: "PatientID", defaultVisible: true, render: (p) => `<strong>${esc(p.patient_id)}</strong>` },
         { key: "full_name", label: "FullName", defaultVisible: true, render: (p) => esc(p.full_name) },
         { key: "gender", label: "Gender", defaultVisible: true, render: (p) => esc(p.gender) },
+        { key: "patient_type", label: "Patient Type", defaultVisible: true, render: (p) => patientTypeBadge(p.patient_type) },
         { key: "dob", label: "DOB", defaultVisible: false, render: (p) => esc(p.dob || "—") },
         { key: "phone", label: "Phone", defaultVisible: true, render: (p) => esc(p.phone || "—") },
         { key: "address", label: "Address", defaultVisible: false, render: (p) => esc(p.address || "—") },
         { key: "blood_group", label: "Blood Group", defaultVisible: true, render: (p) => (p.blood_group ? `<span class="badge badge-info">${esc(p.blood_group)}</span>` : "—") },
         { key: "height_cm", label: "Height (cm)", defaultVisible: false, render: (p) => esc(p.height_cm ?? "—") },
         { key: "weight_kg", label: "Weight (kg)", defaultVisible: false, render: (p) => esc(p.weight_kg ?? "—") },
+        { key: "chronic_condition", label: "Chronic Condition", defaultVisible: true, render: (p) => chronicBadge(p.chronic_condition) },
         { key: "medical_history", label: "Medical History", defaultVisible: false, render: (p) => esc(p.medical_history || "—") },
         { key: "created_date", label: "Created Date", defaultVisible: false, render: (p) => esc(p.created_date || "—") },
         { key: "test_count", label: "Tests", defaultVisible: true, render: (p) => esc(p.test_count ?? 0) },
@@ -48,9 +61,10 @@
           defaultVisible: true,
           sortable: false,
           searchable: false,
-          tdAttrs: () => `onclick="event.stopPropagation()"`,
+          tdAttrs: () => `style="white-space:nowrap" onclick="event.stopPropagation()"`,
           render: (p, ctx) => `
             <button class="btn btn-subtle btn-sm" onclick="navigate('patient-detail', {patientId: '${esc(p.patient_id)}'})">Open</button>
+            ${ctx.caps.canWriteAppointments ? `<button class="btn btn-primary btn-sm" onclick="openPatientAppointmentDrawer('${esc(p.patient_id)}')" title="Add patient to Appointment">+ Appt</button>` : ""}
             ${ctx.caps.canWritePatients ? `<button class="btn btn-outline btn-sm" onclick='editPatientById(${JSON.stringify(p)})'>Edit</button>` : ""}
           `,
         },
@@ -328,6 +342,8 @@
       { key: "ordered_tests", label: "Ordered Tests", defaultVisible: false, render: (a) => esc(a.ordered_tests || "—") },
       { key: "prescription", label: "Medicine / Rx", defaultVisible: false, render: (a) => esc(a.prescription || "—") },
       { key: "next_appointment_date", label: "Next Visit", defaultVisible: true, render: (a) => esc(a.next_appointment_date || "—") },
+      { key: "patient_type", label: "Patient Type", defaultVisible: false, render: (a) => patientTypeBadge(a.patient_type) },
+      { key: "chronic_condition", label: "Chronic Condition", defaultVisible: false, render: (a) => chronicBadge(a.chronic_condition) },
       { key: "phone", label: "Phone", defaultVisible: false, render: (a) => esc(a.phone || "—") },
       {
         key: "actions",

@@ -16,6 +16,8 @@ const state = {
   detailTab: "overview",
   adminTab: "users",
   patientsSearch: "",
+  patientsTypeFilter: "",
+  patientsChronicFilter: "",
   patientsSort: "full_name",
   resultsFilter: { test_name: "", status: "", date_from: "", date_to: "" },
   analyticsFilter: { date_from: "", date_to: "", gender: "", test_name: "" },
@@ -66,6 +68,21 @@ function esc(val) {
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;");
+}
+
+const CHRONIC_CONDITION_SUGGESTIONS = [
+  "Type 2 Diabetes",
+  "Hypertension",
+  "Asthma",
+  "Heart Disease",
+  "Chronic Kidney Disease",
+  "COPD",
+  "Hyperlipidemia",
+  "Thyroid Disorder",
+];
+
+function chronicDatalistHtml(listId) {
+  return `<datalist id="${listId}">${CHRONIC_CONDITION_SUGGESTIONS.map((c) => `<option value="${esc(c)}"></option>`).join("")}</datalist>`;
 }
 
 // ============================================================================

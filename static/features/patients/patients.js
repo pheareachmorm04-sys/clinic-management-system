@@ -8,14 +8,24 @@ function buildPatientsTableHtml(patients) {
 async function refreshPatientsTable() {
   const host = document.getElementById("patientsTableHost");
   if (!host) return;
-  const qs = new URLSearchParams({ search: state.patientsSearch });
+  const qs = new URLSearchParams({
+    search: state.patientsSearch || "",
+    patient_type: state.patientsTypeFilter || "",
+    chronic: state.patientsChronicFilter || "",
+  });
   const patients = await api(`/api/patients?${qs}`);
   host.innerHTML = buildPatientsTableHtml(patients);
   applyTableColumnVisibility("patients");
+  const q = state.tableSearch.patients || "";
+  if (q) filterTableByVisibleColumns("patients", q);
 }
 
 async function renderPatients() {
-  const patients = await api("/api/patients");
+  const qs = new URLSearchParams({
+    patient_type: state.patientsTypeFilter || "",
+    chronic: state.patientsChronicFilter || "",
+  });
+  const patients = await api(`/api/patients?${qs}`);
   const root = document.getElementById("screenRoot");
   const currentQ = state.tableSearch.patients || "";
 
@@ -26,6 +36,15 @@ async function renderPatients() {
           <input id="patientSearchInput" class="fluent-input" type="search"
                  placeholder="Quick search across all visible columns..." value="${esc(currentQ)}" />
         </div>
+        <select id="patientTypeFilter" class="fluent-select" style="max-width:140px" title="Filter by Patient Type">
+          <option value="">All Types</option>
+          ${["Home", "Work"].map((t) => `<option value="${t}" ${state.patientsTypeFilter === t ? "selected" : ""}>${t}</option>`).join("")}
+        </select>
+        <select id="patientChronicFilter" class="fluent-select" style="max-width:160px" title="Filter by Chronic Condition">
+          <option value="">All Conditions</option>
+          <option value="yes" ${state.patientsChronicFilter === "yes" ? "selected" : ""}>Has Chronic</option>
+          <option value="no" ${state.patientsChronicFilter === "no" ? "selected" : ""}>No Chronic</option>
+        </select>
         ${state.caps.canWritePatients ? `<button class="btn btn-primary" onclick="openPatientDrawer(null)">+ Add Patient</button>` : ""}
       </div>
       <div id="patientsTableHost">${buildPatientsTableHtml(patients)}</div>
@@ -35,11 +54,28 @@ async function renderPatients() {
   document.getElementById("patientSearchInput").addEventListener("input", (e) => {
     filterTableByVisibleColumns("patients", e.target.value);
   });
+  document.getElementById("patientTypeFilter").addEventListener("change", (e) => {
+    state.patientsTypeFilter = e.target.value;
+    refreshPatientsTable().catch((err) => notify(err.message, "error"));
+  });
+  document.getElementById("patientChronicFilter").addEventListener("change", (e) => {
+    state.patientsChronicFilter = e.target.value;
+    refreshPatientsTable().catch((err) => notify(err.message, "error"));
+  });
   applyAllTableColumnPrefs();
+  if (currentQ) filterTableByVisibleColumns("patients", currentQ);
 }
 
 function editPatientById(patient) {
   openPatientDrawer(patient);
+}
+
+function openPatientAppointmentDrawer(patientId) {
+  if (typeof openRegisterAppointmentDrawer !== "function") {
+    notify("Appointments module is not available.", "error");
+    return;
+  }
+  openRegisterAppointmentDrawer(null, patientId).catch((err) => notify(err.message, "error"));
 }
 
 // ============================================================================
@@ -69,6 +105,12 @@ function openPatientDrawer(existing) {
             </select>
           </div>
           <div class="form-group">
+            <label>Patient Type</label>
+            <select name="patient_type" class="fluent-select">
+              ${["Home", "Work"].map((t) => `<option value="${t}" ${(p.patient_type || "Home") === t ? "selected" : ""}>${t}</option>`).join("")}
+            </select>
+          </div>
+          <div class="form-group">
             <label>Date of Birth (DOB)</label>
             <input name="dob" type="date" class="fluent-input" value="${esc(p.dob || "")}" />
           </div>
@@ -95,6 +137,12 @@ function openPatientDrawer(existing) {
             <label>Temperature (&deg;C)</label>
             <input name="temperature_c" type="number" step="0.1" class="fluent-input" value="${esc(p.temperature_c ?? "")}" placeholder="e.g. 36.8" />
           </div>
+        </div>
+        <div class="form-group">
+          <label>Chronic Condition</label>
+          <input name="chronic_condition" list="chronicConditionSuggestions" class="fluent-input"
+                 value="${esc(p.chronic_condition || "")}" placeholder="e.g. Type 2 Diabetes, Hypertension (blank if none)" />
+          ${chronicDatalistHtml("chronicConditionSuggestions")}
         </div>
         <div class="form-group">
           <label>Address</label>
@@ -181,14 +229,15 @@ async function renderPatientDetail() {
     <div class="card">
       <div class="card-header">
         <div>
-          <h2 style="font-size:20px">${esc(p.full_name)} <span class="badge badge-info">${esc(p.patient_id)}</span></h2>
+          <h2 style="font-size:20px">${esc(p.full_name)} <span class="badge badge-info">${esc(p.patient_id)}</span> ${p.chronic_condition ? `<span class="badge badge-Low">${esc(p.chronic_condition)}</span>` : ""}</h2>
           <p class="muted" style="margin-top:4px">
-            ${esc(p.gender)} · DOB: ${esc(p.dob || "—")} · Blood: <strong>${esc(p.blood_group || "—")}</strong>
+            ${esc(p.gender)} · Type: <strong>${esc(p.patient_type || "—")}</strong> · DOB: ${esc(p.dob || "—")} · Blood: <strong>${esc(p.blood_group || "—")}</strong>
             · BMI: <strong>${bmi}</strong> · Phone: ${esc(p.phone || "—")}
           </p>
         </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap">
           <button class="btn btn-subtle btn-sm" onclick="navigate('patients')">&larr; Back</button>
+          ${state.caps.canWriteAppointments ? `<button class="btn btn-primary btn-sm" onclick="openPatientAppointmentDrawer('${esc(p.patient_id)}')">+ Add to Appointment</button>` : ""}
           ${state.caps.canWritePatients ? `<button class="btn btn-outline btn-sm" onclick='editPatientById(${JSON.stringify(p)})'>Edit Patient</button>` : ""}
         </div>
       </div>
@@ -210,6 +259,8 @@ async function renderPatientDetail() {
         <div>
           <h3 class="card-title" style="margin-bottom:8px">Medical History &amp; Demographics</h3>
           <p class="muted" style="margin-bottom:12px">${esc(p.medical_history || "No medical history recorded.")}</p>
+          <p class="muted"><strong>Patient Type:</strong> ${esc(p.patient_type || "—")}</p>
+          <p class="muted"><strong>Chronic Condition:</strong> ${esc(p.chronic_condition || "None")}</p>
           <p class="muted"><strong>Address:</strong> ${esc(p.address || "—")}</p>
           <p class="muted"><strong>Height / Weight:</strong> ${p.height_cm || "—"} cm / ${p.weight_kg || "—"} kg</p>
         </div>

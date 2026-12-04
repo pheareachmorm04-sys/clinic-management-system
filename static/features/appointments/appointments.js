@@ -197,13 +197,13 @@ async function deleteAppointment(apptId) {
 // ============================================================================
 // 1. RECEPTIONIST DRAWER: Register Patient (Existing or New) & Point to Doctor
 // ============================================================================
-async function openRegisterAppointmentDrawer(existing) {
+async function openRegisterAppointmentDrawer(existing, preselectedPatientId = "") {
   const [patients, doctors] = await Promise.all([
     api("/api/patients"),
     api("/api/doctors").catch(() => []),
   ]);
   const isEdit = Boolean(existing && existing.appointment_id);
-  const selectedPid = existing?.patient_id || (patients[0]?.patient_id || "");
+  const selectedPid = existing?.patient_id || preselectedPatientId || (patients[0]?.patient_id || "");
   const defaultDoc = existing?.doctor_name || (doctors[0]?.full_name || "");
 
   const doctorOptions = doctors.map((d) => d.full_name).filter(Boolean);
@@ -259,6 +259,13 @@ async function openRegisterAppointmentDrawer(existing) {
                        </select>
                      </div>
                      <div class="form-group">
+                       <label>Patient Type</label>
+                       <select name="np_patient_type" class="fluent-select">
+                         <option value="Home" selected>Home</option>
+                         <option value="Work">Work</option>
+                       </select>
+                     </div>
+                     <div class="form-group">
                        <label>Date of Birth (DOB)</label>
                        <input name="np_dob" type="date" class="fluent-input" />
                      </div>
@@ -286,6 +293,12 @@ async function openRegisterAppointmentDrawer(existing) {
                        <label>Temperature (&deg;C)</label>
                        <input name="np_temperature_c" type="number" step="0.1" class="fluent-input" placeholder="e.g. 36.8" />
                      </div>
+                   </div>
+                   <div class="form-group" style="margin-top:8px">
+                     <label>Chronic Condition</label>
+                     <input name="np_chronic_condition" list="npChronicConditionSuggestions" class="fluent-input"
+                            placeholder="e.g. Type 2 Diabetes, Hypertension (leave blank if none)" />
+                     ${chronicDatalistHtml("npChronicConditionSuggestions")}
                    </div>
                    <div class="form-group" style="margin-top:8px">
                      <label>Address</label>
@@ -384,12 +397,14 @@ async function openRegisterAppointmentDrawer(existing) {
       payload.new_patient = {
         full_name: fullName,
         gender: fd.get("np_gender") || "Other",
+        patient_type: fd.get("np_patient_type") || "Home",
         dob: fd.get("np_dob") || "",
         phone: fd.get("np_phone") || "",
         blood_group: fd.get("np_blood_group") || "",
         height_cm: fd.get("np_height_cm") ? Number(fd.get("np_height_cm")) : null,
         weight_kg: fd.get("np_weight_kg") ? Number(fd.get("np_weight_kg")) : null,
         temperature_c: fd.get("np_temperature_c") ? Number(fd.get("np_temperature_c")) : null,
+        chronic_condition: (fd.get("np_chronic_condition") || "").trim(),
         address: fd.get("np_address") || "",
         medical_history: fd.get("np_medical_history") || "",
       };
@@ -420,7 +435,11 @@ async function openRegisterAppointmentDrawer(existing) {
         );
       }
       closeDrawer();
-      await renderAppointmentsPage();
+      if (state.screen === "appointments") {
+        await renderAppointmentsPage();
+      } else {
+        navigate("appointments");
+      }
     } catch (err) {
       notify(err.message, "error");
     }
@@ -457,6 +476,7 @@ function renderApptLabSummaryHtml(detail, apptDate, apptId = "") {
   const resultsHtml = results.length
     ? `
       <div class="appt-lab-subhead">Blood / Lab Results — This Appointment (${results.length})</div>
+      <div class="mini-table-scroll">
       <table class="appt-mini-table">
         <thead>
           <tr><th>Test Name</th><th>Value</th><th>Range</th><th>Date</th><th>Status</th></tr>
@@ -479,6 +499,7 @@ function renderApptLabSummaryHtml(detail, apptDate, apptId = "") {
             .join("")}
         </tbody>
       </table>
+      </div>
     `
     : "";
 
@@ -797,7 +818,11 @@ async function openDoctorTestOrderDrawer(existing) {
           : "Doctor test order saved."
       );
       closeDrawer();
-      await renderAppointmentsPage();
+      if (state.screen === "appointments") {
+        await renderAppointmentsPage();
+      } else {
+        navigate("appointments");
+      }
     } catch (err) {
       notify(err.message, "error");
     }
@@ -919,6 +944,7 @@ async function openGiveMedicineDrawer(existing) {
            </div>`;
     }
     return `
+      <div class="mini-table-scroll">
       <table class="appt-mini-table med-rx-table">
         <thead>
           <tr>
@@ -959,6 +985,7 @@ async function openGiveMedicineDrawer(existing) {
             .join("")}
         </tbody>
       </table>
+      </div>
     `;
   };
 
@@ -1209,7 +1236,11 @@ async function openGiveMedicineDrawer(existing) {
           : `Prescription approved & saved for Nurse (${finalMeds.length} medicine(s)).`
       );
       closeDrawer();
-      await renderAppointmentsPage();
+      if (state.screen === "appointments") {
+        await renderAppointmentsPage();
+      } else {
+        navigate("appointments");
+      }
     } catch (err) {
       notify(err.message, "error");
     }
@@ -1325,7 +1356,11 @@ async function openDiscussResultDrawer(existing) {
           : `Discussion saved → moved to '${targetStage}'.`
       );
       closeDrawer();
-      await renderAppointmentsPage();
+      if (state.screen === "appointments") {
+        await renderAppointmentsPage();
+      } else {
+        navigate("appointments");
+      }
     } catch (err) {
       notify(err.message, "error");
     }
@@ -1453,10 +1488,10 @@ async function openVisitReportDrawer(existing) {
           <div class="appt-section-title">Prescribed Medicine (${meds.length})</div>
           ${
             meds.length
-              ? `<table class="appt-mini-table">
+              ? `<div class="mini-table-scroll"><table class="appt-mini-table">
                   <thead><tr><th>#</th><th>Medicine</th><th>Dosage</th><th>Frequency</th><th>Days</th><th>Qty</th></tr></thead>
                   <tbody>${meds.map((m, i) => `<tr><td>${i + 1}</td><td><strong>${esc(m.name)}</strong></td><td>${esc(m.dosage || "—")}</td><td>${esc(m.frequency || "—")}</td><td>${esc(m.days ? `${m.days}d` : "—")}</td><td>${esc(m.qty || "—")}</td></tr>`).join("")}</tbody>
-                </table>`
+                </table></div>`
               : `<div class="muted" style="font-size:12.5px">${esc(existing.prescription || "No medications prescribed for this visit.")}</div>`
           }
         </div>
@@ -1633,7 +1668,11 @@ async function openAppointmentTestingDrawer(existing) {
           : "Testing checklist saved."
       );
       closeDrawer();
-      await renderAppointmentsPage();
+      if (state.screen === "appointments") {
+        await renderAppointmentsPage();
+      } else {
+        navigate("appointments");
+      }
     } catch (err) {
       notify(err.message, "error");
     }
@@ -1729,7 +1768,7 @@ async function openDoctorCheckupDrawer(existing) {
   const renderStepperHtml = (stage) => {
     const curIdx = Math.max(0, activeWfNames.indexOf(stage));
     return `
-      <div class="appt-stepper" id="apptStepper" style="grid-template-columns:repeat(${Math.max(1, activeWfNames.length)},1fr)">
+      <div class="appt-stepper" id="apptStepper" style="--stepper-cols:${Math.max(1, activeWfNames.length)}">
         ${activeWfNames.map((s, idx) => {
           const cls = idx < curIdx ? "done" : idx === curIdx ? "active" : "";
           return `
@@ -1954,7 +1993,11 @@ async function openDoctorCheckupDrawer(existing) {
           : `Checkup saved (${payload.stage}).`
       );
       closeDrawer();
-      await renderAppointmentsPage();
+      if (state.screen === "appointments") {
+        await renderAppointmentsPage();
+      } else {
+        navigate("appointments");
+      }
     } catch (err) {
       notify(err.message, "error");
     }

@@ -89,8 +89,9 @@
   function positionMenu() {
     if (!menuEl || !activeTrigger) return;
     const rect = activeTrigger.getBoundingClientRect();
-    const minW = Math.max(rect.width, 190);
-    const maxW = Math.min(window.innerWidth - 16, Math.max(minW, 340));
+    const maxAllowedW = Math.max(160, window.innerWidth - 16);
+    const minW = Math.min(Math.max(rect.width, 190), maxAllowedW);
+    const maxW = Math.min(maxAllowedW, Math.max(minW, 340));
     menuEl.style.minWidth = `${minW}px`;
     menuEl.style.maxWidth = `${maxW}px`;
 

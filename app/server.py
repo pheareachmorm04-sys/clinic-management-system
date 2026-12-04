@@ -53,6 +53,7 @@ from .config import (
     ALLOWED_BLOOD_GROUPS,
     ALLOWED_FILE_EXTENSIONS,
     ALLOWED_GENDERS,
+    ALLOWED_PATIENT_TYPES,
     ALLOWED_REPORT_TYPES,
     ALLOWED_WORKFLOW_FUNCTION_KEYS,
     DEFAULT_WORKFLOW_STAGES,
@@ -636,12 +637,16 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
     # =========================================================================
     def _handle_list_patients(self, qs: Dict[str, str]) -> None:
         search = qs.get("search", "").strip()
+        patient_type = qs.get("patient_type", "").strip()
+        chronic = qs.get("chronic", "").strip().lower()
         sort_by = qs.get("sort", "full_name")
         sort_dir = "DESC" if qs.get("dir", "asc").lower() == "desc" else "ASC"
         allowed_sort = {
             "patient_id": "p.patient_id",
             "full_name": "p.full_name",
             "gender": "p.gender",
+            "patient_type": "p.patient_type",
+            "chronic_condition": "p.chronic_condition",
             "created_date": "p.created_date",
         }
         order_col = allowed_sort.get(sort_by, "p.full_name")
@@ -653,10 +658,19 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
                    (SELECT COUNT(*) FROM medical_reports mr WHERE mr.patient_id = p.patient_id) AS report_count
             FROM patients p
             WHERE (? = '' OR lower(p.full_name) LIKE '%' || lower(?) || '%' OR lower(p.patient_id) LIKE '%' || lower(?) || '%')
+              AND (? = '' OR p.patient_type = ?)
+              AND (? = ''
+                   OR (? = 'yes' AND trim(COALESCE(p.chronic_condition, '')) != '')
+                   OR (? = 'no' AND trim(COALESCE(p.chronic_condition, '')) = ''))
             ORDER BY {order_col} {sort_dir}
         """
         with db_session(self.db_path) as conn:
-            rows = [dict(r) for r in conn.execute(sql, (search, search, search)).fetchall()]
+            rows = [
+                dict(r)
+                for r in conn.execute(
+                    sql, (search, search, search, patient_type, patient_type, chronic, chronic, chronic)
+                ).fetchall()
+            ]
         self._send_json(rows)
 
     def _handle_get_patient_detail(self, pid: str) -> None:
@@ -710,12 +724,12 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
             candidate = f"PT-{max_num + 1}"
         return candidate
 
-    def _handle_create_patient(self) -> None:
-        body = self._read_json()
-        pid = (body.get("patient_id") or "").strip()
+    def _validate_patient_fields(self, body: Dict[str, Any]) -> Tuple[str, str, Optional[str], Optional[str]]:
+        """Validate core patient fields and return (full_name, gender, blood_group, patient_type)."""
         full_name = (body.get("full_name") or "").strip()
         gender = (body.get("gender") or "Male").strip()
         blood_group = (body.get("blood_group") or "").strip()
+        patient_type = (body.get("patient_type") or "Home").strip()
 
         if not full_name:
             raise ValueError("FullName is required.")
@@ -723,6 +737,14 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
             raise ValueError(f"Gender must be one of {ALLOWED_GENDERS}.")
         if blood_group and blood_group not in ALLOWED_BLOOD_GROUPS:
             raise ValueError(f"BloodGroup must be one of {ALLOWED_BLOOD_GROUPS}.")
+        if patient_type not in ALLOWED_PATIENT_TYPES:
+            raise ValueError(f"PatientType must be one of {ALLOWED_PATIENT_TYPES}.")
+        return full_name, gender, blood_group or None, patient_type
+
+    def _handle_create_patient(self) -> None:
+        body = self._read_json()
+        pid = (body.get("patient_id") or "").strip()
+        full_name, gender, blood_group, patient_type = self._validate_patient_fields(body)
 
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         with db_session(self.db_path) as conn:
@@ -734,9 +756,9 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
             conn.execute(
                 """
                 INSERT INTO patients
-                    (patient_id, full_name, gender, dob, phone, address, blood_group,
-                     height_cm, weight_kg, temperature_c, medical_history, created_date)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (patient_id, full_name, gender, dob, phone, address, blood_group, patient_type,
+                     height_cm, weight_kg, temperature_c, chronic_condition, medical_history, created_date)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     pid,
@@ -745,10 +767,12 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
                     body.get("dob") or None,
                     body.get("phone") or None,
                     body.get("address") or None,
-                    blood_group or None,
+                    blood_group,
+                    patient_type,
                     body.get("height_cm"),
                     body.get("weight_kg"),
                     body.get("temperature_c"),
+                    (body.get("chronic_condition") or "").strip() or None,
                     body.get("medical_history") or None,
                     now,
                 ),
@@ -758,22 +782,15 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
 
     def _handle_update_patient(self, pid: str) -> None:
         body = self._read_json()
-        full_name = (body.get("full_name") or "").strip()
-        gender = (body.get("gender") or "Male").strip()
-        blood_group = (body.get("blood_group") or "").strip()
-        if not full_name:
-            raise ValueError("FullName is required.")
-        if gender not in ALLOWED_GENDERS:
-            raise ValueError(f"Gender must be one of {ALLOWED_GENDERS}.")
-        if blood_group and blood_group not in ALLOWED_BLOOD_GROUPS:
-            raise ValueError(f"BloodGroup must be one of {ALLOWED_BLOOD_GROUPS}.")
+        full_name, gender, blood_group, patient_type = self._validate_patient_fields(body)
 
         with db_session(self.db_path) as conn:
             cur = conn.execute(
                 """
                 UPDATE patients
                 SET full_name = ?, gender = ?, dob = ?, phone = ?, address = ?,
-                    blood_group = ?, height_cm = ?, weight_kg = ?, temperature_c = ?, medical_history = ?
+                    blood_group = ?, patient_type = ?, height_cm = ?, weight_kg = ?, temperature_c = ?,
+                    chronic_condition = ?, medical_history = ?
                 WHERE patient_id = ?
                 """,
                 (
@@ -782,10 +799,12 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
                     body.get("dob") or None,
                     body.get("phone") or None,
                     body.get("address") or None,
-                    blood_group or None,
+                    blood_group,
+                    patient_type,
                     body.get("height_cm"),
                     body.get("weight_kg"),
                     body.get("temperature_c"),
+                    (body.get("chronic_condition") or "").strip() or None,
                     body.get("medical_history") or None,
                     pid,
                 ),
@@ -1097,7 +1116,7 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
             params.append(patient_id)
 
         sql = f"""
-            SELECT a.*, p.full_name AS patient_name, p.gender, p.phone
+            SELECT a.*, p.full_name AS patient_name, p.gender, p.phone, p.patient_type, p.chronic_condition
             FROM appointments a
             LEFT JOIN patients p ON p.patient_id = a.patient_id
             WHERE {' AND '.join(clauses)}
@@ -1133,6 +1152,9 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
                 blood = (new_patient.get("blood_group") or "").strip() or None
                 if blood and blood not in ALLOWED_BLOOD_GROUPS:
                     blood = None
+                patient_type = (new_patient.get("patient_type") or "Home").strip()
+                if patient_type not in ALLOWED_PATIENT_TYPES:
+                    raise ValueError(f"PatientType must be one of {ALLOWED_PATIENT_TYPES}.")
                 pid = (new_patient.get("patient_id") or "").strip() or self._next_patient_id(conn)
                 h_val = float(new_patient["height_cm"]) if new_patient.get("height_cm") not in (None, "") else None
                 w_val = float(new_patient["weight_kg"]) if new_patient.get("weight_kg") not in (None, "") else None
@@ -1140,9 +1162,9 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
                 conn.execute(
                     """
                     INSERT INTO patients
-                        (patient_id, full_name, gender, dob, phone, address, blood_group,
-                         height_cm, weight_kg, temperature_c, medical_history, created_date)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        (patient_id, full_name, gender, dob, phone, address, blood_group, patient_type,
+                         height_cm, weight_kg, temperature_c, chronic_condition, medical_history, created_date)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         pid,
@@ -1152,9 +1174,11 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
                         (new_patient.get("phone") or "").strip() or None,
                         (new_patient.get("address") or "").strip() or None,
                         blood,
+                        patient_type,
                         h_val,
                         w_val,
                         t_val,
+                        (new_patient.get("chronic_condition") or "").strip() or None,
                         (new_patient.get("medical_history") or "").strip() or None,
                         now,
                     ),

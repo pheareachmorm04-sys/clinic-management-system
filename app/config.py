@@ -28,6 +28,7 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 ALLOWED_GENDERS = ("Male", "Female", "Other")
+ALLOWED_PATIENT_TYPES = ("Home", "Work")
 ALLOWED_BLOOD_GROUPS = ("O+", "O-", "A+", "A-", "B+", "B-", "AB+", "AB-")
 ALLOWED_STATUSES = ("Normal", "High", "Low", "Critical")
 ALLOWED_REPORT_TYPES = ("X-Ray", "CT Scan", "MRI", "Ultrasound", "ECG", "Endoscopy", "Other", "Blood Test")

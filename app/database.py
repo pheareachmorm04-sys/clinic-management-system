@@ -115,9 +115,11 @@ def init_db(db_path: Path = DB_PATH) -> None:
                 phone TEXT,
                 address TEXT,
                 blood_group TEXT CHECK(blood_group IS NULL OR blood_group = '' OR blood_group IN ('O+','O-','A+','A-','B+','B-','AB+','AB-')),
+                patient_type TEXT DEFAULT 'Home' CHECK(patient_type IS NULL OR patient_type = '' OR patient_type IN ('Home','Work')),
                 height_cm REAL,
                 weight_kg REAL,
                 temperature_c REAL,
+                chronic_condition TEXT,
                 medical_history TEXT,
                 created_date TEXT NOT NULL
             );
@@ -292,10 +294,15 @@ def init_db(db_path: Path = DB_PATH) -> None:
                 """
             )
 
-        # Ensure patients.temperature_c column exists on upgraded databases
+        # Ensure patients.temperature_c and patients.patient_type columns exist on upgraded databases
         p_cols = {r["name"] for r in conn.execute("PRAGMA table_info(patients)").fetchall()}
         if "temperature_c" not in p_cols:
             conn.execute("ALTER TABLE patients ADD COLUMN temperature_c REAL")
+        if "patient_type" not in p_cols:
+            conn.execute("ALTER TABLE patients ADD COLUMN patient_type TEXT DEFAULT 'Home'")
+        if "chronic_condition" not in p_cols:
+            conn.execute("ALTER TABLE patients ADD COLUMN chronic_condition TEXT")
+        conn.execute("UPDATE patients SET patient_type = 'Home' WHERE patient_type IS NULL OR patient_type = ''")
 
         # Ensure appointments.test_orders_json and medications_json columns exist on upgraded databases
         a_cols = {r["name"] for r in conn.execute("PRAGMA table_info(appointments)").fetchall()}
@@ -520,15 +527,15 @@ def seed_sample_patients_if_empty(db_path: Path = DB_PATH) -> None:
 
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         sample_patients = [
-            ("PT-1001", "Sokha Meas", "Female", "1986-04-12", "+855 12 345 678", "Phnom Penh, Chamkarmon", "O+", 162, 58.0, "Type 2 Diabetes (controlled), mild anemia", now),
-            ("PT-1002", "Vannak Dara", "Male", "1974-09-23", "+855 17 889 102", "Phnom Penh, Toul Kork", "A+", 173, 82.5, "Hypertension, hyperlipidemia", now),
-            ("PT-1003", "Channary Lim", "Female", "1995-11-05", "+855 92 441 900", "Siem Reap, Svay Dangkum", "B+", 158, 52.0, "Annual wellness checkup", now),
+            ("PT-1001", "Sokha Meas", "Female", "1986-04-12", "+855 12 345 678", "Phnom Penh, Chamkarmon", "O+", "Home", 162, 58.0, "Type 2 Diabetes", "Type 2 Diabetes (controlled), mild anemia", now),
+            ("PT-1002", "Vannak Dara", "Male", "1974-09-23", "+855 17 889 102", "Phnom Penh, Toul Kork", "A+", "Work", 173, 82.5, "Hypertension", "Hypertension, hyperlipidemia", now),
+            ("PT-1003", "Channary Lim", "Female", "1995-11-05", "+855 92 441 900", "Siem Reap, Svay Dangkum", "B+", "Home", 158, 52.0, None, "Annual wellness checkup", now),
         ]
         conn.executemany(
             """
             INSERT OR IGNORE INTO patients
-                (patient_id, full_name, gender, dob, phone, address, blood_group, height_cm, weight_kg, medical_history, created_date)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (patient_id, full_name, gender, dob, phone, address, blood_group, patient_type, height_cm, weight_kg, chronic_condition, medical_history, created_date)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             sample_patients,
         )

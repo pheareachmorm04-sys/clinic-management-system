@@ -158,10 +158,30 @@ class TestDoctorResultsSystem(unittest.TestCase):
             nurse_cookie = login("nurse", "Nurse@123")
             lab_cookie = login("labtech", "LabTech@123")
 
-            # Admin creates patient
+            # Admin creates patient (defaults patient_type to Home when omitted)
             st, created = req("POST", "/api/patients", admin_cookie, {"patient_id": "PT-77", "full_name": "Test Patient", "gender": "Male"})
             self.assertEqual(st, 201)
             self.assertEqual(created["patient_id"], "PT-77")
+            self.assertEqual(created["patient_type"], "Home")
+
+            # Reject invalid patient_type with 400
+            with self.assertRaises(urllib.error.HTTPError) as bad_pt:
+                req("POST", "/api/patients", admin_cookie, {"full_name": "Bad Type", "gender": "Male", "patient_type": "Clinic"})
+            self.assertEqual(bad_pt.exception.code, 400)
+
+            # Update patient_type + chronic_condition and filter by both
+            st_upd, upd_pt = req("PUT", "/api/patients/PT-77", admin_cookie, {"full_name": "Test Patient", "gender": "Male", "patient_type": "Work", "chronic_condition": "Hypertension"})
+            self.assertEqual(st_upd, 200)
+            self.assertEqual(upd_pt["patient_type"], "Work")
+            self.assertEqual(upd_pt["chronic_condition"], "Hypertension")
+            _, work_list = req("GET", "/api/patients?patient_type=Work", admin_cookie)
+            self.assertTrue(any(p["patient_id"] == "PT-77" for p in work_list))
+            _, home_list = req("GET", "/api/patients?patient_type=Home", admin_cookie)
+            self.assertFalse(any(p["patient_id"] == "PT-77" for p in home_list))
+            _, chronic_yes = req("GET", "/api/patients?chronic=yes", admin_cookie)
+            self.assertTrue(any(p["patient_id"] == "PT-77" for p in chronic_yes))
+            _, chronic_no = req("GET", "/api/patients?chronic=no", admin_cookie)
+            self.assertFalse(any(p["patient_id"] == "PT-77" for p in chronic_no))
 
             # Nurse cannot create patient (403 Forbidden)
             with self.assertRaises(urllib.error.HTTPError) as ctx:
@@ -371,12 +391,14 @@ class TestDoctorResultsSystem(unittest.TestCase):
                     "new_patient": {
                         "full_name": "Dara Walkin",
                         "gender": "Male",
+                        "patient_type": "Work",
                         "dob": "1992-05-10",
                         "phone": "+855 12 999 000",
                         "blood_group": "O+",
                         "height_cm": 172,
                         "weight_kg": 68,
                         "temperature_c": 37.4,
+                        "chronic_condition": "Asthma",
                         "address": "Phnom Penh",
                         "medical_history": "No known allergies",
                     },
@@ -396,6 +418,8 @@ class TestDoctorResultsSystem(unittest.TestCase):
             _, p_det = req("GET", f"/api/patients/{inline_ap['patient_id']}", admin_cookie)
             self.assertEqual(p_det["patient"]["temperature_c"], 37.4)
             self.assertEqual(p_det["patient"]["address"], "Phnom Penh")
+            self.assertEqual(p_det["patient"]["patient_type"], "Work")
+            self.assertEqual(p_det["patient"]["chronic_condition"], "Asthma")
 
             # Workflow Builder: GET default stages, save custom stage with Role & User permissions, enforce 403/200, then reset
             st_wf, wf = req("GET", "/api/workflow/appointments", admin_cookie)
