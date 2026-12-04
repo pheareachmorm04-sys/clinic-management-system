@@ -18,7 +18,7 @@ from .auth import get_role_capabilities, has_permission
 from .security import MIN_PASSWORD_LENGTH, SESSION_TTL_HOURS, hash_password, new_session_token, verify_password
 
 SESSION_COOKIE = "clinic_session"
-PUBLIC_API_PATHS = {"/api/login", "/api/logout", "/api/branding", "/api/branding/logo"}
+PUBLIC_API_PATHS = {"/health", "/api/login", "/api/logout", "/api/branding", "/api/branding/logo"}
 DEFAULT_BRANDING = {
     "brand_name": "ClinicLab",
     "brand_subtitle": "Test Results System",
@@ -246,7 +246,9 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
             return
 
         try:
-            if path == "/api/branding":
+            if path == "/health":
+                self._send_json({"status": "ok"})
+            elif path == "/api/branding":
                 self._send_json(self._get_branding())
             elif path == "/api/branding/logo":
                 self._handle_get_branding_logo()

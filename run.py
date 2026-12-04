@@ -1,6 +1,7 @@
 """Entry point for Doctor Test Results Management System."""
 
 import argparse
+import os
 from pathlib import Path
 
 from app.database import DB_PATH, init_db, seed_sample_patients_if_empty
@@ -9,9 +10,12 @@ from app.server import run_server
 
 
 def main() -> None:
+    default_port = int(os.environ.get("PORT", "8000"))
+    default_host = "0.0.0.0" if (os.environ.get("PORT") or os.environ.get("RAILWAY_ENVIRONMENT")) else "127.0.0.1"
+
     parser = argparse.ArgumentParser(description="Doctor Test Results Management System")
-    parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
-    parser.add_argument("--port", type=int, default=8000, help="Bind port (default: 8000)")
+    parser.add_argument("--host", default=default_host, help=f"Bind host (default: {default_host})")
+    parser.add_argument("--port", type=int, default=default_port, help=f"Bind port (default: {default_port})")
     parser.add_argument("--import-xlsm", type=str, default="", help="Optional path to .xlsm/.xlsx/.csv file to import on startup")
     args = parser.parse_args()
 

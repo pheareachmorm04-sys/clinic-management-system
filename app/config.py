@@ -1,10 +1,12 @@
 """Application configuration, constants, menus, and default RBAC permission matrix."""
 
+import os
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-DATA_DIR = BASE_DIR / "data"
-UPLOAD_DIR = BASE_DIR / "uploads"
+_vol = (os.environ.get("RAILWAY_VOLUME_MOUNT_PATH") or "").strip()
+DATA_DIR = Path(os.environ.get("DATA_DIR") or (_vol if _vol else str(BASE_DIR / "data")))
+UPLOAD_DIR = Path(os.environ.get("UPLOAD_DIR") or (str(Path(_vol) / "uploads") if _vol else str(BASE_DIR / "uploads")))
 STATIC_DIR = BASE_DIR / "static"
 DB_PATH = DATA_DIR / "clinic.db"
 
