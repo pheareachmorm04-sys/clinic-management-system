@@ -243,12 +243,7 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
             if req_path.startswith("/api/") and req_path not in ("/api/login", "/api/logout", "/api/flows/ocr-preview", "/api/backup/r2-sync"):
                 schedule_db_sync_to_r2(self.db_path)
 
-    def _send_file(self, path: Path, download_name: Optional[str] = None) -> None:
-        if not path.exists() or not path.is_file():
-            self._send_json({"error": "File not found"}, HTTPStatus.NOT_FOUND)
-            return
-        mime, _ = mimetypes.guess_type(str(path))
-        data = path.read_bytes()
+    def _send_bytes(self, data: bytes, mime: str = "application/octet-stream", download_name: Optional[str] = None) -> None:
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", mime or "application/octet-stream")
         self.send_header("Content-Length", str(len(data)))
@@ -257,6 +252,13 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Disposition", f'attachment; filename="{download_name}"')
         self.end_headers()
         self.wfile.write(data)
+
+    def _send_file(self, path: Path, download_name: Optional[str] = None) -> None:
+        if not path.exists() or not path.is_file():
+            self._send_json({"error": "File not found"}, HTTPStatus.NOT_FOUND)
+            return
+        mime, _ = mimetypes.guess_type(str(path))
+        self._send_bytes(path.read_bytes(), mime or "application/octet-stream", download_name=download_name)
 
     # =========================================================================
     # ROUTING
@@ -1522,15 +1524,15 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
             if ext not in ALLOWED_FILE_EXTENSIONS:
                 raise ValueError("Only JPG, PNG, and PDF files are supported.")
             safe_name = f"{uuid.uuid4().hex[:10]}_{re.sub(r'[^A-Za-z0-9._-]', '_', orig_name)}"
-            dest = UPLOAD_DIR / safe_name
-            dest.write_bytes(file_bytes)
             if is_r2_configured():
-                try:
-                    r2_put_bytes(f"uploads/{safe_name}", file_bytes, content_type=mime or "application/octet-stream")
-                except Exception:
-                    pass
+                r2_key = f"uploads/{safe_name}"
+                r2_put_bytes(r2_key, file_bytes, content_type=mime or "application/octet-stream")
+                saved_rel = r2_key
+            else:
+                dest = UPLOAD_DIR / safe_name
+                dest.write_bytes(file_bytes)
+                saved_rel = safe_name
             file_name = orig_name
-            saved_rel = safe_name
             mime_type = mime
             file_size = len(file_bytes)
 
@@ -1557,16 +1559,17 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
         if not row or not row["file_path"]:
             self._send_json({"error": "Attachment not found."}, HTTPStatus.NOT_FOUND)
             return
-        file_path = UPLOAD_DIR / row["file_path"]
-        if not file_path.exists() and is_r2_configured():
-            try:
-                r2_data = r2_get_bytes(f"uploads/{row['file_path']}")
-                if r2_data is not None:
-                    file_path.parent.mkdir(parents=True, exist_ok=True)
-                    file_path.write_bytes(r2_data)
-            except Exception:
-                pass
-        self._send_file(file_path, download_name=row["file_name"] if download else None)
+        rel = str(row["file_path"]).lstrip("/")
+        r2_key = rel if rel.startswith("uploads/") else f"uploads/{rel}"
+        dl_name = row["file_name"] if download else None
+        if is_r2_configured():
+            r2_data = r2_get_bytes(r2_key)
+            if r2_data is not None:
+                mime = row["mime_type"] or mimetypes.guess_type(row["file_name"] or rel)[0] or "application/octet-stream"
+                self._send_bytes(r2_data, mime, download_name=dl_name)
+                return
+        local_name = rel[len("uploads/"):] if rel.startswith("uploads/") else rel
+        self._send_file(UPLOAD_DIR / local_name, download_name=dl_name)
 
     def _handle_delete_report(self, rid: str) -> None:
         with db_session(self.db_path) as conn:
@@ -1576,14 +1579,17 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
                 return
             conn.execute("DELETE FROM medical_reports WHERE report_id = ?", (rid,))
             if row["file_path"]:
-                p = UPLOAD_DIR / row["file_path"]
-                if p.exists():
-                    p.unlink()
+                rel = str(row["file_path"]).lstrip("/")
+                r2_key = rel if rel.startswith("uploads/") else f"uploads/{rel}"
+                local_name = rel[len("uploads/"):] if rel.startswith("uploads/") else rel
                 if is_r2_configured():
                     try:
-                        r2_delete(f"uploads/{row['file_path']}")
+                        r2_delete(r2_key)
                     except Exception:
                         pass
+                p = UPLOAD_DIR / local_name
+                if p.exists():
+                    p.unlink()
         self._send_json({"deleted": rid})
 
     # =========================================================================
@@ -2272,7 +2278,15 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
         logo_file = cur.get("logo_file", "")
         if body.get("clear_logo"):
             if logo_file:
-                old = UPLOAD_DIR / logo_file
+                rel = str(logo_file).lstrip("/")
+                r2_key = rel if rel.startswith("uploads/") else f"uploads/{rel}"
+                local_name = rel[len("uploads/"):] if rel.startswith("uploads/") else rel
+                if is_r2_configured():
+                    try:
+                        r2_delete(r2_key)
+                    except Exception:
+                        pass
+                old = UPLOAD_DIR / local_name
                 if old.exists():
                     old.unlink()
             logo_file = ""
@@ -2305,18 +2319,27 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
         cur = self._get_branding()
         old_file = cur.get("logo_file", "")
         if old_file:
-            old_path = UPLOAD_DIR / old_file
+            rel_old = str(old_file).lstrip("/")
+            r2_old = rel_old if rel_old.startswith("uploads/") else f"uploads/{rel_old}"
+            local_old = rel_old[len("uploads/"):] if rel_old.startswith("uploads/") else rel_old
+            if is_r2_configured():
+                try:
+                    r2_delete(r2_old)
+                except Exception:
+                    pass
+            old_path = UPLOAD_DIR / local_old
             if old_path.exists():
                 old_path.unlink()
 
         new_name = f"brand_logo_{uuid.uuid4().hex[:8]}{ext}"
-        (UPLOAD_DIR / new_name).write_bytes(file_bytes)
+        mime_logo = mimetypes.guess_type(new_name)[0] or "image/png"
         if is_r2_configured():
-            try:
-                r2_put_bytes(f"uploads/{new_name}", file_bytes, content_type=mimetypes.guess_type(new_name)[0] or "image/png")
-            except Exception:
-                pass
-        cur["logo_file"] = new_name
+            r2_key = f"uploads/{new_name}"
+            r2_put_bytes(r2_key, file_bytes, content_type=mime_logo)
+            cur["logo_file"] = r2_key
+        else:
+            (UPLOAD_DIR / new_name).write_bytes(file_bytes)
+            cur["logo_file"] = new_name
         updated = self._save_branding_dict(cur)
         self._send_json(updated, HTTPStatus.CREATED)
 
@@ -2326,16 +2349,16 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
         if not logo_file:
             self._send_json({"error": "No custom logo set"}, HTTPStatus.NOT_FOUND)
             return
-        logo_path = UPLOAD_DIR / logo_file
-        if not logo_path.exists() and is_r2_configured():
-            try:
-                r2_data = r2_get_bytes(f"uploads/{logo_file}")
-                if r2_data is not None:
-                    logo_path.parent.mkdir(parents=True, exist_ok=True)
-                    logo_path.write_bytes(r2_data)
-            except Exception:
-                pass
-        self._send_file(logo_path)
+        rel = str(logo_file).lstrip("/")
+        r2_key = rel if rel.startswith("uploads/") else f"uploads/{rel}"
+        if is_r2_configured():
+            r2_data = r2_get_bytes(r2_key)
+            if r2_data is not None:
+                mime = mimetypes.guess_type(rel)[0] or "image/png"
+                self._send_bytes(r2_data, mime)
+                return
+        local_name = rel[len("uploads/"):] if rel.startswith("uploads/") else rel
+        self._send_file(UPLOAD_DIR / local_name)
 
     # =========================================================================
     # DATABASE BACKUP & RESTORE (HOT SQLITE SNAPSHOT + UPLOADS ZIP)
@@ -2521,20 +2544,19 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
             # Ensure any new schema migrations are present on restored DB
             init_db(self.db_path)
 
-            # Restore upload files if included in ZIP (and mirror to R2 if configured)
+            # Restore upload files directly to R2 when configured (otherwise to local disk)
             uploads_restored = 0
             for rel, ubytes in upload_entries:
-                target = (UPLOAD_DIR / rel).resolve()
-                if str(target).startswith(str(UPLOAD_DIR.resolve())):
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_bytes(ubytes)
-                    if is_r2_configured():
-                        try:
-                            mime, _ = mimetypes.guess_type(str(target))
-                            r2_put_bytes(f"uploads/{rel}", ubytes, content_type=mime or "application/octet-stream")
-                        except Exception:
-                            pass
+                if is_r2_configured():
+                    mime, _ = mimetypes.guess_type(rel)
+                    r2_put_bytes(f"uploads/{rel}", ubytes, content_type=mime or "application/octet-stream")
                     uploads_restored += 1
+                else:
+                    target = (UPLOAD_DIR / rel).resolve()
+                    if str(target).startswith(str(UPLOAD_DIR.resolve())):
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        target.write_bytes(ubytes)
+                        uploads_restored += 1
         finally:
             if tmp_restore.exists():
                 tmp_restore.unlink()

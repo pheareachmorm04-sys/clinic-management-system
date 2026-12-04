@@ -1,6 +1,7 @@
 """Automated unit & integration tests for Doctor Test Results Management System."""
 
 import json
+import os
 import tempfile
 import threading
 import unittest
@@ -20,11 +21,15 @@ SAMPLE_XLSM = Path(r"D:\Personal Project\Clinic\2073- MORM Pheareach M29.xlsm")
 
 class TestDoctorResultsSystem(unittest.TestCase):
     def setUp(self) -> None:
+        self._saved_r2 = {k: os.environ.pop(k, None) for k in ("R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_BUCKET_NAME")}
         self.tmp = tempfile.TemporaryDirectory()
         self.db_path = Path(self.tmp.name) / "test_clinic.db"
         init_db(self.db_path)
 
     def tearDown(self) -> None:
+        for k, v in self._saved_r2.items():
+            if v is not None:
+                os.environ[k] = v
         self.tmp.cleanup()
 
     def test_status_calculation(self) -> None:
