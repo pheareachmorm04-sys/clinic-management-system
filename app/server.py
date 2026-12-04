@@ -341,6 +341,9 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(rows)
             elif path == "/api/results":
                 self._handle_list_results(qs)
+            elif re.fullmatch(r"/api/results/[^/]+/image", path):
+                rid = unquote(path.split("/")[-2])
+                self._handle_result_image(rid)
             elif path == "/api/reports":
                 self._handle_list_reports(qs)
             elif re.fullmatch(r"/api/reports/[^/]+/(view|download)", path):
@@ -383,6 +386,10 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
                 if not self._require("results:write"):
                     return
                 self._handle_batch_results()
+            elif path == "/api/results/upload-image":
+                if not self._require("results:write"):
+                    return
+                self._handle_upload_result_image()
             elif path == "/api/reports":
                 if not self._require("reports:write"):
                     return
@@ -1403,15 +1410,16 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
 
             status = calculate_status(val, nmin, nmax, crit_low, crit_high, qual)
             result_id = (body.get("result_id") or f"RES-{uuid.uuid4().hex[:8].upper()}").strip()
+            image_path = (body.get("image_path") or "").strip()
             now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             conn.execute(
                 """
                 INSERT INTO test_results
                     (result_id, patient_id, appointment_id, test_name, test_category, result_value, qualitative_value,
-                     unit, normal_min, normal_max, test_date, status, source, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Manual', ?)
+                     unit, normal_min, normal_max, test_date, status, source, image_path, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Manual', ?, ?)
                 """,
-                (result_id, pid, appt_id, test_name, category, val, qual, unit, nmin, nmax, test_date, status, now),
+                (result_id, pid, appt_id, test_name, category, val, qual, unit, nmin, nmax, test_date, status, image_path, now),
             )
             created = dict(conn.execute("SELECT * FROM test_results WHERE result_id = ?", (result_id,)).fetchone())
         self._send_json(created, HTTPStatus.CREATED)
@@ -1436,27 +1444,97 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
                 cat["critical_high"] if cat else None,
                 qual,
             )
-            cur = conn.execute(
-                """
-                UPDATE test_results
-                SET test_name = ?, result_value = ?, qualitative_value = ?, unit = ?,
-                    normal_min = ?, normal_max = ?, test_date = ?, status = ?
-                WHERE result_id = ?
-                """,
-                (test_name, val, qual, unit, nmin, nmax, test_date, status, rid),
-            )
+            image_path_in = body.get("image_path")
+            if image_path_in is not None:
+                cur = conn.execute(
+                    """
+                    UPDATE test_results
+                    SET test_name = ?, result_value = ?, qualitative_value = ?, unit = ?,
+                        normal_min = ?, normal_max = ?, test_date = ?, status = ?, image_path = ?
+                    WHERE result_id = ?
+                    """,
+                    (test_name, val, qual, unit, nmin, nmax, test_date, status, str(image_path_in).strip(), rid),
+                )
+            else:
+                cur = conn.execute(
+                    """
+                    UPDATE test_results
+                    SET test_name = ?, result_value = ?, qualitative_value = ?, unit = ?,
+                        normal_min = ?, normal_max = ?, test_date = ?, status = ?
+                    WHERE result_id = ?
+                    """,
+                    (test_name, val, qual, unit, nmin, nmax, test_date, status, rid),
+                )
             if cur.rowcount == 0:
                 self._send_json({"error": f"Test result '{rid}' not found."}, HTTPStatus.NOT_FOUND)
                 return
             updated = dict(conn.execute("SELECT * FROM test_results WHERE result_id = ?", (rid,)).fetchone())
         self._send_json(updated)
 
+    def _handle_upload_result_image(self) -> None:
+        ct = self.headers.get("Content-Type", "")
+        length = int(self.headers.get("Content-Length", "0"))
+        if length <= 0:
+            raise ValueError("No image file uploaded.")
+        if length > MAX_UPLOAD_BYTES:
+            raise ValueError("File exceeds 15 MB limit.")
+        body = self.rfile.read(length)
+        _, files = _parse_multipart(ct, body)
+        if "file" not in files:
+            raise ValueError("No image file uploaded.")
+        orig_name, file_bytes, mime = files["file"]
+        ext = Path(orig_name).suffix.lower()
+        if ext not in ALLOWED_FILE_EXTENSIONS:
+            raise ValueError("Only JPG, PNG, and PDF files are supported.")
+        safe_name = f"res_{uuid.uuid4().hex[:10]}_{re.sub(r'[^A-Za-z0-9._-]', '_', orig_name)}"
+        if is_r2_configured():
+            r2_key = f"uploads/{safe_name}"
+            r2_put_bytes(r2_key, file_bytes, content_type=mime or "application/octet-stream")
+            saved_path = r2_key
+        else:
+            (UPLOAD_DIR / safe_name).write_bytes(file_bytes)
+            saved_path = safe_name
+        self._send_json({"image_path": saved_path, "file_name": orig_name}, HTTPStatus.CREATED)
+
+    def _handle_result_image(self, rid: str) -> None:
+        with db_session(self.db_path) as conn:
+            row = conn.execute("SELECT image_path FROM test_results WHERE result_id = ?", (rid,)).fetchone()
+        if not row or not (row["image_path"] or "").strip():
+            self._send_json({"error": "No image attached to this test result."}, HTTPStatus.NOT_FOUND)
+            return
+        rel = str(row["image_path"]).lstrip("/")
+        r2_key = rel if rel.startswith("uploads/") else f"uploads/{rel}"
+        if is_r2_configured():
+            r2_data = r2_get_bytes(r2_key)
+            if r2_data is not None:
+                mime = mimetypes.guess_type(rel)[0] or "application/octet-stream"
+                self._send_bytes(r2_data, mime)
+                return
+        local_name = rel[len("uploads/"):] if rel.startswith("uploads/") else rel
+        self._send_file(UPLOAD_DIR / local_name)
+
     def _handle_delete_result(self, rid: str) -> None:
         with db_session(self.db_path) as conn:
-            cur = conn.execute("DELETE FROM test_results WHERE result_id = ?", (rid,))
-            if cur.rowcount == 0:
+            row = conn.execute("SELECT image_path FROM test_results WHERE result_id = ?", (rid,)).fetchone()
+            if not row:
                 self._send_json({"error": f"Test result '{rid}' not found."}, HTTPStatus.NOT_FOUND)
                 return
+            img_path = (row["image_path"] or "").strip()
+            conn.execute("DELETE FROM test_results WHERE result_id = ?", (rid,))
+            if img_path:
+                still_used = conn.execute("SELECT 1 FROM test_results WHERE image_path = ? LIMIT 1", (img_path,)).fetchone()
+                if not still_used:
+                    rel = img_path.lstrip("/")
+                    r2_key = rel if rel.startswith("uploads/") else f"uploads/{rel}"
+                    local_name = rel[len("uploads/"):] if rel.startswith("uploads/") else rel
+                    if is_r2_configured():
+                        try:
+                            r2_delete(r2_key)
+                        except Exception:
+                            pass
+                    p = UPLOAD_DIR / local_name
+                    if p.exists():
+                        p.unlink()
         self._send_json({"deleted": rid})
 
     # =========================================================================
@@ -1774,6 +1852,7 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
             source=body.get("source") or "Auto Lab Scan",
             db_path=self.db_path,
             appointment_id=(body.get("appointment_id") or "").strip(),
+            image_path=(body.get("image_path") or "").strip(),
         )
         self._send_json(res, HTTPStatus.CREATED)
 

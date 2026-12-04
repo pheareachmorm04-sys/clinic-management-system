@@ -84,6 +84,17 @@
         { key: "test_date", label: "Test Date", defaultVisible: true, render: (r) => esc(r.test_date) },
         { key: "appointment_id", label: "Appointment", defaultVisible: true, render: (r) => (r.appointment_id ? `<span class="badge badge-info">${esc(r.appointment_id)}</span>` : `<span class="muted">—</span>`) },
         { key: "status", label: "Status", defaultVisible: true, render: (r) => statusBadge(r.status) },
+        {
+          key: "image_path",
+          label: "Image",
+          defaultVisible: true,
+          sortable: false,
+          searchable: false,
+          render: (r) =>
+            r.image_path
+              ? `<button class="btn btn-subtle btn-sm" onclick="previewResultImage('${esc(r.result_id)}','${esc(r.image_path)}')" title="View attached lab image">&#128444; View</button>`
+              : `<span class="muted">—</span>`,
+        },
         { key: "source", label: "Source", defaultVisible: true, render: (r) => `<span class="muted">${esc(r.source || "Manual")}</span>` },
         { key: "created_at", label: "Created At", defaultVisible: false, render: (r) => esc(r.created_at || "—") },
         {

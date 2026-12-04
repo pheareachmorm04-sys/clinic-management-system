@@ -137,6 +137,7 @@ def init_db(db_path: Path = DB_PATH) -> None:
                 test_date TEXT NOT NULL,
                 status TEXT NOT NULL CHECK(status IN ('Normal','High','Low','Critical')),
                 source TEXT DEFAULT 'Manual',
+                image_path TEXT DEFAULT '',
                 created_at TEXT NOT NULL,
                 FOREIGN KEY (patient_id) REFERENCES patients(patient_id) ON DELETE CASCADE
             );
@@ -303,10 +304,12 @@ def init_db(db_path: Path = DB_PATH) -> None:
         if "medications_json" not in a_cols:
             conn.execute("ALTER TABLE appointments ADD COLUMN medications_json TEXT DEFAULT '[]'")
 
-        # Ensure test_results.appointment_id and medical_reports.appointment_id exist on upgraded databases
+        # Ensure test_results.appointment_id and image_path exist on upgraded databases
         tr_cols = {r["name"] for r in conn.execute("PRAGMA table_info(test_results)").fetchall()}
         if "appointment_id" not in tr_cols:
             conn.execute("ALTER TABLE test_results ADD COLUMN appointment_id TEXT DEFAULT ''")
+        if "image_path" not in tr_cols:
+            conn.execute("ALTER TABLE test_results ADD COLUMN image_path TEXT DEFAULT ''")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_results_appt ON test_results(appointment_id)")
 
         mr_cols = {r["name"] for r in conn.execute("PRAGMA table_info(medical_reports)").fetchall()}

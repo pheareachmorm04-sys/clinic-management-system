@@ -805,10 +805,12 @@ def save_batch_results(
     source: str = "Auto Lab Scan",
     db_path: Path = DB_PATH,
     appointment_id: str = "",
+    image_path: str = "",
 ) -> Dict[str, Any]:
     """Batch-save reviewed test results into TestResults with auto-calculated Status."""
     effective_date = test_date or date.today().isoformat()
     appt_id = (appointment_id or "").strip()
+    img_path = (image_path or "").strip()
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     enriched = _enrich_with_catalog(items, db_path)
     saved: List[Dict[str, Any]] = []
@@ -823,8 +825,8 @@ def save_batch_results(
                 """
                 INSERT INTO test_results
                     (result_id, patient_id, appointment_id, test_name, test_category, result_value, qualitative_value,
-                     unit, normal_min, normal_max, test_date, status, source, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     unit, normal_min, normal_max, test_date, status, source, image_path, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     result_id,
@@ -840,10 +842,11 @@ def save_batch_results(
                     effective_date,
                     item["status"],
                     source,
+                    img_path,
                     now,
                 ),
             )
-            saved.append({"resultId": result_id, "appointmentId": appt_id, **item})
+            saved.append({"resultId": result_id, "appointmentId": appt_id, "imagePath": img_path, **item})
 
     learned_keys = learn_aliases_from_items(enriched, source="batch_save", db_path=db_path)
     return {

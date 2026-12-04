@@ -55,6 +55,17 @@ async function renderTestResults() {
   applyAllTableColumnPrefs();
 }
 
+function previewResultImage(resultId, imagePath) {
+  const url = `/api/results/${encodeURIComponent(resultId)}/image`;
+  const isPdf = String(imagePath || "").toLowerCase().endsWith(".pdf");
+  openModal(
+    `Test Result Attachment (${resultId})`,
+    isPdf
+      ? `<iframe src="${url}" style="width:100%;height:70vh;border:1px solid #ddd"></iframe>`
+      : `<img src="${url}" alt="Lab Result Image" style="max-width:100%;border-radius:6px" />`
+  );
+}
+
 function renderResultsTable(rows, showPatient) {
   return DataTable.render(showPatient ? "results" : "patient_results", rows);
 }
@@ -110,6 +121,15 @@ async function openResultModal(existing, defaultPid, defaultApptId = "") {
             <div id="liveStatusPreview" style="padding-top:6px">${renderStatusBadge(existing?.status || "Normal")}</div>
           </div>
         </div>
+        <div class="form-group">
+          <label>Attach Lab Result Image / PDF (Optional — stored in R2)</label>
+          <input id="fResultImage" type="file" accept=".jpg,.jpeg,.png,.pdf" class="fluent-input" />
+          ${
+            existing?.image_path
+              ? `<div style="margin-top:6px"><button type="button" class="btn btn-outline btn-sm" onclick="previewResultImage('${esc(existing.result_id)}','${esc(existing.image_path)}')">&#128444; View Current Image</button></div>`
+              : ""
+          }
+        </div>
         <div class="drawer-footer">
           <button type="button" class="btn btn-subtle" onclick="closeDrawer()">Cancel</button>
           <button type="submit" class="btn btn-primary">${isEdit ? "Update Result" : "Save Result"}</button>
@@ -142,6 +162,17 @@ async function openResultModal(existing, defaultPid, defaultApptId = "") {
     e.preventDefault();
     const payload = Object.fromEntries(new FormData(e.target).entries());
     try {
+      const imgInput = document.getElementById("fResultImage");
+      if (imgInput && imgInput.files && imgInput.files[0]) {
+        let imgFile = imgInput.files[0];
+        if (typeof compressImageIfNeeded === "function") {
+          imgFile = await compressImageIfNeeded(imgFile, { maxDim: 1800, quality: 0.85, minBytes: 800 * 1024 });
+        }
+        const upFd = new FormData();
+        upFd.append("file", imgFile, imgFile.name);
+        const upRes = await api("/api/results/upload-image", { method: "POST", body: upFd });
+        payload.image_path = upRes.image_path;
+      }
       if (isEdit) {
         await api(`/api/results/${encodeURIComponent(existing.result_id)}`, { method: "PUT", body: JSON.stringify(payload) });
         notify("Test result updated.");
@@ -255,6 +286,7 @@ async function openAutoScanResultDrawer(defaultPid = "", defaultApptId = "") {
   );
 
   let extractedRows = [];
+  let scannedFileToSave = null;
 
   const renderScanRows = () => {
     const tbody = document.getElementById("scanRowsBody");
@@ -325,12 +357,15 @@ async function openAutoScanResultDrawer(defaultPid = "", defaultApptId = "") {
     btn.textContent = "Reading report...";
     try {
       const fd = new FormData(e.target);
+      let uploadFile = file;
       if (typeof compressImageIfNeeded === "function") {
         const compressed = await compressImageIfNeeded(file, { maxDim: 1800, quality: 0.85, minBytes: 800 * 1024 });
         if (compressed !== file) {
           fd.set("file", compressed, compressed.name);
+          uploadFile = compressed;
         }
       }
+      scannedFileToSave = uploadFile;
       const data = await api("/api/flows/ocr-preview", { method: "POST", body: fd });
       document.getElementById("scanEngineBadge").textContent = `Engine: ${data.engine}`;
       document.getElementById("scanReviewSection").classList.remove("hidden");
@@ -381,9 +416,23 @@ async function openAutoScanResultDrawer(defaultPid = "", defaultApptId = "") {
       return;
     }
     try {
+      let savedImgPath = "";
+      if (scannedFileToSave) {
+        const upFd = new FormData();
+        upFd.append("file", scannedFileToSave, scannedFileToSave.name);
+        const upRes = await api("/api/results/upload-image", { method: "POST", body: upFd });
+        savedImgPath = upRes.image_path || "";
+      }
       const res = await api("/api/results/batch", {
         method: "POST",
-        body: JSON.stringify({ patient_id: pid, appointment_id: defaultApptId || "", test_date: tdate, items: valid, source: "Auto Lab Scan" }),
+        body: JSON.stringify({
+          patient_id: pid,
+          appointment_id: defaultApptId || "",
+          image_path: savedImgPath,
+          test_date: tdate,
+          items: valid,
+          source: "Auto Lab Scan",
+        }),
       });
       notify(`Saved ${res.savedCount} test result(s) for patient ${pid}.`);
       closeAutoScanDrawer();
