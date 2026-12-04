@@ -16,6 +16,8 @@ uploads/*
 !data/.gitkeep
 .env
 .env.*
+**/.env
+**/.env.*
 
 # Personal / Sample Medical Workbooks
 *.xlsm
