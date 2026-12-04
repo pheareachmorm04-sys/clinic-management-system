@@ -1,0 +1,33 @@
+"""Entry point for Doctor Test Results Management System."""
+
+import argparse
+from pathlib import Path
+
+from app.database import DB_PATH, init_db, seed_sample_patients_if_empty
+from app.excel_importer import import_excel_file
+from app.server import run_server
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Doctor Test Results Management System")
+    parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=8000, help="Bind port (default: 8000)")
+    parser.add_argument("--import-xlsm", type=str, default="", help="Optional path to .xlsm/.xlsx/.csv file to import on startup")
+    args = parser.parse_args()
+
+    init_db(DB_PATH)
+    seed_sample_patients_if_empty(DB_PATH)
+
+    if args.import_xlsm:
+        p = Path(args.import_xlsm)
+        if p.exists():
+            res = import_excel_file(p.read_bytes(), p.name, DB_PATH)
+            print(f"Imported '{p.name}': {res}")
+        else:
+            print(f"Warning: file not found: {p}")
+
+    run_server(host=args.host, port=args.port, db_path=DB_PATH)
+
+
+if __name__ == "__main__":
+    main()

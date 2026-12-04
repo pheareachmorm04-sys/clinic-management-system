@@ -1,0 +1,6 @@
+# Zero external dependencies required to run the core Python application!
+# Python 3.10+ standard library handles HTTP server, SQLite, .xlsm/.xlsx/.csv parsing, and PDF/text OCR parsing.
+#
+# Optional enhancements (uncomment if you want local image OCR via Tesseract):
+# pillow>=10.0.0
+# pytesseract>=0.3.10

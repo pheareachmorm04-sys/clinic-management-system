@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Doctor Test Results Management System</title>
+  <link rel="stylesheet" href="/styles.css?v=59" />
+</head>
+
+<body class="logged-out">
+  <!-- Login Screen Overlay -->
+  <div id="loginScreen" class="login-screen" role="main" aria-label="Sign in">
+    <div class="login-card">
+      <div class="login-brand">
+        <div class="brand-logo" id="loginBrandLogo" aria-hidden="true">+</div>
+        <div>
+          <div class="login-title" id="loginBrandTitle">ClinicLab</div>
+          <div class="login-sub" id="loginBrandSub">Doctor Test Results Management System</div>
+        </div>
+      </div>
+
+      <h2 class="login-heading">Sign in to your account</h2>
+      <div id="loginError" class="login-error hidden" role="alert"></div>
+
+      <form id="loginForm" class="login-form">
+        <div class="form-group">
+          <label for="loginUsername">Username</label>
+          <input id="loginUsername" name="username" class="fluent-input" autocomplete="username" required placeholder="Enter your username" />
+        </div>
+        <div class="form-group">
+          <label for="loginPassword">Password</label>
+          <div class="password-wrap">
+            <input id="loginPassword" name="password" type="password" class="fluent-input" autocomplete="current-password" required placeholder="Enter your password" />
+            <button type="button" id="loginTogglePw" class="pw-toggle-btn">Show</button>
+          </div>
+        </div>
+        <button type="submit" id="loginSubmit" class="btn btn-primary login-submit-btn">Sign in</button>
+      </form>
+    </div>
+  </div>
+  <!-- Global Loading Bar -->
+  <div id="loadingBar" class="loading-bar" aria-hidden="true"></div>
+
+  <!-- App Shell -->
+  <div class="app-shell">
+    <!-- Left-Side Navigation Menu Component -->
+    <aside id="sidebar" class="sidebar" aria-label="Main Navigation">
+      <div class="sidebar-brand">
+        <div class="brand-logo" id="sidebarBrandLogo" aria-hidden="true">+</div>
+        <div style="flex:1; min-width:0">
+          <div class="brand-title" id="sidebarBrandTitle">ClinicLab</div>
+          <div class="brand-sub" id="sidebarBrandSub">Test Results System</div>
+        </div>
+        <button type="button" class="brand-edit-btn" data-menu-key="branding" onclick="navigate('branding')" title="Customize Clinic Branding" aria-label="Customize branding">&#9998;</button>
+        <button id="closeSidebarBtn" class="icon-btn mobile-only" aria-label="Close navigation">&times;</button>
+      </div>
+
+      <nav class="nav-list" id="navMenu">
+        <button class="nav-item active" data-screen="dashboard">
+          <span class="nav-icon">&#9635;</span><span>Dashboard</span>
+        </button>
+        <button class="nav-item" data-screen="patients">
+          <span class="nav-icon">&#128101;</span><span>Patients</span>
+        </button>
+        <button class="nav-item" data-screen="appointments">
+          <span class="nav-icon">&#128197;</span><span>Appointments</span>
+        </button>
+        <button class="nav-item" data-screen="results">
+          <span class="nav-icon">&#129514;</span><span>Test Results</span>
+        </button>
+        <button class="nav-item" data-screen="analytics">
+          <span class="nav-icon">&#128202;</span><span>Analytics</span>
+        </button>
+        <div class="nav-group" data-menu-keys="users,roles,branding,api_keys,workflow">
+          <button type="button" class="nav-item nav-group-toggle" id="settingsMenuToggle" aria-expanded="true">
+            <span class="nav-icon">&#9881;</span>
+            <span style="flex:1">Settings</span>
+            <span class="nav-chevron">&#9662;</span>
+          </button>
+          <div class="nav-submenu" id="settingsSubmenu">
+            <button class="nav-item nav-subitem" data-screen="roles">
+              <span class="nav-icon">&#128274;</span><span>Role</span>
+            </button>
+            <button class="nav-item nav-subitem" data-screen="users">
+              <span class="nav-icon">&#128100;</span><span>User</span>
+            </button>
+            <button class="nav-item nav-subitem" data-screen="branding">
+              <span class="nav-icon">&#127912;</span><span>Branding</span>
+            </button>
+            <button class="nav-item nav-subitem" data-screen="api_keys">
+              <span class="nav-icon">&#128273;</span><span>API Keys</span>
+            </button>
+            <button class="nav-item nav-subitem" data-screen="workflow">
+              <span class="nav-icon">&#128256;</span><span>Workflow</span>
+            </button>
+          </div>
+        </div>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="account-popover hidden" id="accountPopover" role="menu">
+          <div class="account-popover-header">
+            <div class="account-popover-title">Signed-in Account</div>
+            <div id="popoverUserName" class="popover-user-name">Dr. Admin Director</div>
+            <div id="popoverUserMeta" class="popover-user-meta">Admin · admin@clinic.local</div>
+          </div>
+          <div class="account-actions">
+            <button type="button" id="btnSignOut" class="account-signout-btn">
+              <span>&#9211;</span><span>Sign out</span>
+            </button>
+          </div>
+        </div>
+        <button type="button" class="user-account-card" id="userAccountTrigger" aria-haspopup="true" aria-expanded="false">
+          <div class="user-avatar" id="userAvatar">AD<span class="avatar-status"></span></div>
+          <div class="user-meta">
+            <div class="user-name" id="userDisplayName">Dr. Admin Director</div>
+            <div class="user-sub">
+              <span class="user-role-pill" id="userRolePill">Admin</span>
+              <span class="user-email" id="userEmail">admin@clinic.local</span>
+            </div>
+          </div>
+          <span class="account-caret" aria-hidden="true">&#8963;</span>
+        </button>
+      </div>
+    </aside>
+    <div id="sidebarBackdrop" class="sidebar-backdrop"></div>
+
+    <!-- Main Area -->
+    <div class="main-wrapper">
+      <!-- Reusable Header Component -->
+      <header class="app-header">
+        <div class="header-left">
+          <button id="openSidebarBtn" class="icon-btn mobile-only" aria-label="Open menu">&#9776;</button>
+          <div>
+            <h1 id="pageTitle" class="page-title">Dashboard</h1>
+            <p id="pageSubtitle" class="page-subtitle">Doctor Test Results Management System</p>
+          </div>
+        </div>
+        <div class="header-actions">
+          <button id="btnOpenExcelFlow" class="btn btn-outline" data-perm="canImportExcel">
+            &#128229; Excel Import
+          </button>
+        </div>
+      </header>
+
+      <!-- Dynamic Screen Container -->
+      <main id="screenRoot" class="screen-root" aria-live="polite"></main>
+    </div>
+  </div>
+
+  <!-- Reusable Modal Container -->
+  <div id="modalOverlay" class="modal-overlay hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="modalTitle">Modal</h2>
+        <button id="modalCloseBtn" class="icon-btn" aria-label="Close modal">&times;</button>
+      </div>
+      <div id="modalBody" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Reusable Right-Side Flat Drawer (User & Role Forms) -->
+  <div id="drawerOverlay" class="drawer-overlay hidden" role="dialog" aria-modal="true">
+    <div class="drawer-panel">
+      <div class="drawer-header">
+        <h2 id="drawerTitle">Form</h2>
+        <button id="drawerCloseBtn" class="icon-btn" aria-label="Close panel">&times;</button>
+      </div>
+      <div id="drawerBody" class="drawer-body"></div>
+    </div>
+  </div>
+
+  <!-- Floating Column Visibility Popover (Anchored to Table Header Gear) -->
+  <div id="globalColPickerMenu" class="col-picker-menu hidden" onclick="event.stopPropagation()"></div>
+
+  <!-- Toast Notification Container -->
+  <div id="toastContainer" class="toast-container" aria-live="assertive"></div>
+
+  <!-- Shared Table & UI Modules -->
+  <script src="/modules/searchableSelect.js?v=50"></script>
+  <script src="/modules/tableSchemas.js?v=63"></script>
+  <script src="/modules/dataTable.js?v=41"></script>
+
+  <!-- Feature Modules -->
+  <script src="/features/dashboard/dashboard.js?v=43"></script>
+  <script src="/features/patients/patients.js?v=49"></script>
+  <script src="/features/appointments/appointments.js?v=64"></script>
+  <script src="/features/test-results/testResults.js?v=63"></script>
+  <script src="/features/reports/reports.js?v=63"></script>
+  <script src="/features/analytics/analytics.js?v=20"></script>
+  <script src="/features/flows/flows.js?v=20"></script>
+  <script src="/features/settings/users.js?v=21"></script>
+  <script src="/features/settings/roles.js?v=43"></script>
+  <script src="/features/settings/branding.js?v=21"></script>
+  <script src="/features/settings/apiKeys.js?v=35"></script>
+  <script src="/features/settings/workflow.js?v=57"></script>
+
+  <!-- App Core Shell & Bootstrap -->
+  <script src="/app.js?v=57"></script>
+</body>
+
+</html>

@@ -1,0 +1,1991 @@
+// ============================================================================
+// APPOINTMENTS WORKFLOW
+// Receptionist: 1. Register (existing or new patient) -> Point to Doctor Checkup
+// Doctor:       2. Meet Doctor -> 3. Consultant -> 4. Test -> 5. Give Medicine -> 6. Finish
+// ============================================================================
+const APPT_STAGES = [
+  "Register",
+  "Meet Doctor",
+  "Consultant",
+  "Test",
+  "Waiting Result",
+  "Discuss Result",
+  "Give Medicine",
+  "Finish",
+];
+
+const QUICK_BLOOD_TESTS = [
+  "CBC", "Glucose", "HbA1c", "Lipid Panel", "Liver (AST/ALT)",
+  "Kidney (Creatinine/Urea)", "Uric Acid", "CRP", "ESR", "TSH", "Electrolytes", "Urinalysis",
+];
+
+const QUICK_IMAGING_TESTS = [
+  "X-Ray", "Ultrasound", "CT Scan", "MRI", "ECG", "Endoscopy",
+];
+
+const QUICK_MEDICINES = [
+  { name: "Paracetamol 500mg", dosage: "1 tab", frequency: "3x/day (After meal)", days: "5", qty: "15", notes: "For fever / pain" },
+  { name: "Amoxicillin 500mg", dosage: "1 cap", frequency: "3x/day (After meal)", days: "7", qty: "21", notes: "Finish full course" },
+  { name: "Augmentin 625mg", dosage: "1 tab", frequency: "2x/day (Morning & Evening)", days: "7", qty: "14", notes: "Take with food" },
+  { name: "Omeprazole 20mg", dosage: "1 cap", frequency: "1x/day (Before breakfast)", days: "14", qty: "14", notes: "30 min before meal" },
+  { name: "Metformin 500mg", dosage: "1 tab", frequency: "2x/day (Morning & Evening)", days: "30", qty: "60", notes: "With meals" },
+  { name: "Amlodipine 5mg", dosage: "1 tab", frequency: "1x/day (Morning)", days: "30", qty: "30", notes: "Blood pressure" },
+  { name: "Cetirizine 10mg", dosage: "1 tab", frequency: "1x/day (Before sleep)", days: "7", qty: "7", notes: "For allergy" },
+  { name: "Ibuprofen 400mg", dosage: "1 tab", frequency: "3x/day (After meal)", days: "5", qty: "15", notes: "After meal" },
+  { name: "Vitamin B-Complex", dosage: "1 tab", frequency: "1x/day (After breakfast)", days: "30", qty: "30", notes: "" },
+  { name: "ORS Sachet", dosage: "1 sachet", frequency: "PRN (When needed)", days: "3", qty: "6", notes: "Mix in 250ml water" },
+];
+
+const MED_FREQUENCIES = [
+  "1x/day (Morning)",
+  "1x/day (Before breakfast)",
+  "1x/day (Before sleep)",
+  "2x/day (Morning & Evening)",
+  "3x/day (After meal)",
+  "4x/day (Every 6h)",
+  "PRN (When needed)",
+];
+
+function parseInitialTestOrders(existing) {
+  if (Array.isArray(existing?.test_orders) && existing.test_orders.length) {
+    return existing.test_orders.map((o) => ({
+      name: o.name || "",
+      type: o.type || "Blood Test",
+      status: o.status === "Done" ? "Done" : "Pending",
+      notes: o.notes || "",
+    }));
+  }
+  const raw = (existing?.ordered_tests || "").trim();
+  if (!raw) return [];
+  return raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((name) => ({
+      name,
+      type: QUICK_IMAGING_TESTS.some((im) => name.toLowerCase().includes(im.toLowerCase())) ? "Imaging / Scan" : "Blood Test",
+      status: "Pending",
+      notes: "",
+    }));
+}
+
+function getActiveWorkflowStages() {
+  if (Array.isArray(state.apptWorkflow) && state.apptWorkflow.length) {
+    return state.apptWorkflow;
+  }
+  return APPT_STAGES.map((name, idx) => ({
+    stage_key: name.toLowerCase().replace(/\s+/g, "_"),
+    stage_name: name,
+    sort_order: idx,
+    function_key:
+      name === "Register" ? "register"
+      : name === "Consultant" ? "order_test"
+      : name === "Test" ? "lab_testing"
+      : name === "Give Medicine" ? "give_medicine"
+      : name === "Finish" ? "finish"
+      : "doctor_checkup",
+    badge_tone: name === "Finish" ? "Normal" : name === "Test" ? "Low" : "info",
+    allowed_roles: [],
+    allowed_users: [],
+    is_active: true,
+  }));
+}
+
+function canCurrentUserActOnStage(stageCfg) {
+  if (!stageCfg) return true;
+  if (state.role === "Admin") return true;
+  const roles = stageCfg.allowed_roles || [];
+  const users = stageCfg.allowed_users || [];
+  if (!roles.length && !users.length) return true;
+  return roles.includes(state.role) || users.includes(state.activeUsername);
+}
+
+function openAppointmentStageFunction(appt, functionKey) {
+  if (functionKey === "register") return openRegisterAppointmentDrawer(appt);
+  if (functionKey === "order_test") return openDoctorTestOrderDrawer(appt);
+  if (functionKey === "lab_testing" || functionKey === "waiting_result") return openAppointmentTestingDrawer(appt);
+  if (functionKey === "discuss_result") return openDiscussResultDrawer(appt);
+  if (functionKey === "give_medicine") return openGiveMedicineDrawer(appt);
+  return openDoctorCheckupDrawer(appt);
+}
+
+async function renderAppointmentsPage() {
+  const [allAppts, wfData] = await Promise.all([
+    api("/api/appointments"),
+    api("/api/workflow/appointments").catch(() => null),
+  ]);
+  if (wfData && Array.isArray(wfData.stages)) {
+    state.apptWorkflow = wfData.stages.filter((s) => s.is_active);
+  }
+  const activeWf = getActiveWorkflowStages();
+  const stageNames = activeWf.map((s) => s.stage_name);
+
+  const root = document.getElementById("screenRoot");
+  const activeStage = state.apptStageFilter || "";
+  const currentQ = state.tableSearch.appointments || "";
+
+  const counts = {};
+  stageNames.forEach((s) => { counts[s] = 0; });
+  allAppts.forEach((a) => {
+    if (counts[a.stage] !== undefined) counts[a.stage] += 1;
+  });
+
+  const filtered = activeStage ? allAppts.filter((a) => a.stage === activeStage) : allAppts;
+
+  root.innerHTML = `
+    <div class="stage-pipeline-bar">
+      <button type="button" class="stage-pill ${activeStage === "" ? "active" : ""}" onclick="filterApptStage('')">
+        All <span class="stage-pill-count">${allAppts.length}</span>
+      </button>
+      ${stageNames.map(
+        (s, idx) => `
+        <span class="stage-arrow" aria-hidden="true">&rarr;</span>
+        <button type="button" class="stage-pill ${activeStage === s ? "active" : ""}" onclick="filterApptStage('${esc(s)}')">
+          <span>${idx + 1}. ${esc(s)}</span>
+          <span class="stage-pill-count">${counts[s]}</span>
+        </button>`
+      ).join("")}
+    </div>
+
+    <div class="card">
+      <div class="toolbar">
+        <div class="search-bar">
+          <input id="apptSearchInput" class="fluent-input" type="search"
+                 placeholder="Quick search appointments across all visible columns..." value="${esc(currentQ)}" />
+        </div>
+        ${state.caps.canWriteAppointments ? `<button class="btn btn-primary btn-sm" onclick="openRegisterAppointmentDrawer(null)">+ Register Appointment</button>` : ""}
+      </div>
+      ${DataTable.render("appointments", filtered)}
+    </div>
+  `;
+
+  document.getElementById("apptSearchInput").addEventListener("input", (e) => {
+    filterTableByVisibleColumns("appointments", e.target.value);
+  });
+  applyAllTableColumnPrefs();
+}
+
+function filterApptStage(stage) {
+  state.apptStageFilter = stage;
+  renderAppointmentsPage();
+}
+
+async function advanceAppointmentStage(apptId, nextStage) {
+  try {
+    await api(`/api/appointments/${encodeURIComponent(apptId)}`, {
+      method: "PUT",
+      body: JSON.stringify({ stage: nextStage }),
+    });
+    notify(`Appointment ${apptId} moved to '${nextStage}'.`);
+    await renderAppointmentsPage();
+  } catch (err) {
+    notify(err.message, "error");
+  }
+}
+
+async function deleteAppointment(apptId) {
+  if (!confirm(`Delete appointment ${apptId}?`)) return;
+  try {
+    await api(`/api/appointments/${encodeURIComponent(apptId)}`, { method: "DELETE" });
+    notify("Appointment deleted.");
+    await renderAppointmentsPage();
+  } catch (err) {
+    notify(err.message, "error");
+  }
+}
+
+// ============================================================================
+// 1. RECEPTIONIST DRAWER: Register Patient (Existing or New) & Point to Doctor
+// ============================================================================
+async function openRegisterAppointmentDrawer(existing) {
+  const [patients, doctors] = await Promise.all([
+    api("/api/patients"),
+    api("/api/doctors").catch(() => []),
+  ]);
+  const isEdit = Boolean(existing && existing.appointment_id);
+  const selectedPid = existing?.patient_id || (patients[0]?.patient_id || "");
+  const defaultDoc = existing?.doctor_name || (doctors[0]?.full_name || "");
+
+  const doctorOptions = doctors.map((d) => d.full_name).filter(Boolean);
+  if (defaultDoc && !doctorOptions.includes(defaultDoc)) {
+    doctorOptions.unshift(defaultDoc);
+  }
+
+  openDrawer(
+    isEdit ? `Edit Registration: ${existing.appointment_id}` : "Register Patient & Point to Doctor",
+    `
+      <form id="receptionistApptForm" class="drawer-form">
+        <div class="appt-section">
+          <div class="appt-section-title" style="display:flex; justify-content:space-between; align-items:center; gap:8px">
+            <span>1. Patient Registration</span>
+            ${
+              !isEdit
+                ? `<div class="seg-toggle" id="patientModeToggle">
+                     <button type="button" class="seg-btn active" data-mode="existing">Existing Patient</button>
+                     <button type="button" class="seg-btn" data-mode="new">+ New Patient</button>
+                   </div>`
+                : ""
+            }
+          </div>
+
+          <div id="existingPatientBlock">
+            <div class="form-group">
+              <label>Select Patient <span class="req">*</span></label>
+              <select name="patient_id" id="regPatientSelect" class="fluent-select" ${isEdit ? "disabled" : ""}>
+                ${patients.map((p) => `<option value="${esc(p.patient_id)}" ${p.patient_id === selectedPid ? "selected" : ""}>${esc(p.full_name)} (${esc(p.patient_id)})${p.phone ? ` · ${esc(p.phone)}` : ""}</option>`).join("")}
+              </select>
+              ${isEdit ? `<input type="hidden" name="patient_id" value="${esc(selectedPid)}" />` : ""}
+            </div>
+          </div>
+
+          ${
+            !isEdit
+              ? `<div id="newPatientBlock" class="hidden">
+                   <div class="form-grid">
+                     <div class="form-group">
+                       <label>PatientID <span class="muted">(Auto)</span></label>
+                       <input class="fluent-input" readonly value="" placeholder="Auto-generated (PT-xxxx)" />
+                     </div>
+                     <div class="form-group">
+                       <label>Full Name <span class="req">*</span></label>
+                       <input name="np_full_name" id="npFullName" class="fluent-input" placeholder="Full patient name" />
+                     </div>
+                     <div class="form-group">
+                       <label>Gender <span class="req">*</span></label>
+                       <select name="np_gender" class="fluent-select">
+                         <option value="Male">Male</option>
+                         <option value="Female">Female</option>
+                         <option value="Other">Other</option>
+                       </select>
+                     </div>
+                     <div class="form-group">
+                       <label>Date of Birth (DOB)</label>
+                       <input name="np_dob" type="date" class="fluent-input" />
+                     </div>
+                     <div class="form-group">
+                       <label>Phone</label>
+                       <input name="np_phone" class="fluent-input" placeholder="+855 ..." />
+                     </div>
+                     <div class="form-group">
+                       <label>Blood Group</label>
+                       <select name="np_blood_group" class="fluent-select">
+                         <option value="">-- Select --</option>
+                         <option>O+</option><option>O-</option><option>A+</option><option>A-</option>
+                         <option>B+</option><option>B-</option><option>AB+</option><option>AB-</option>
+                       </select>
+                     </div>
+                     <div class="form-group">
+                       <label>Height (cm)</label>
+                       <input name="np_height_cm" type="number" step="0.1" class="fluent-input" placeholder="e.g. 168" />
+                     </div>
+                     <div class="form-group">
+                       <label>Weight (kg)</label>
+                       <input name="np_weight_kg" type="number" step="0.1" class="fluent-input" placeholder="e.g. 62" />
+                     </div>
+                     <div class="form-group">
+                       <label>Temperature (&deg;C)</label>
+                       <input name="np_temperature_c" type="number" step="0.1" class="fluent-input" placeholder="e.g. 36.8" />
+                     </div>
+                   </div>
+                   <div class="form-group" style="margin-top:8px">
+                     <label>Address</label>
+                     <textarea name="np_address" rows="2" class="fluent-textarea" placeholder="Patient address"></textarea>
+                   </div>
+                   <div class="form-group" style="margin-top:8px">
+                     <label>Medical History (ATCD)</label>
+                     <textarea name="np_medical_history" rows="2" class="fluent-textarea" placeholder="Allergies, chronic conditions, past surgeries..."></textarea>
+                   </div>
+                 </div>`
+              : ""
+          }
+        </div>
+
+        <div class="appt-section">
+          <div class="appt-section-title">2. Point to Doctor Checkup</div>
+          <div class="form-grid">
+            <div class="form-group">
+              <label>Assign Doctor <span class="req">*</span></label>
+              <select name="doctor_name" id="regDoctorInput" class="fluent-select" required>
+                <option value="">-- Select Doctor --</option>
+                ${doctorOptions.map((name) => `<option value="${esc(name)}" ${name === defaultDoc ? "selected" : ""}>${esc(name)}</option>`).join("")}
+              </select>
+            </div>
+            <div class="form-group">
+              <label>Appointment Date <span class="req">*</span></label>
+              <input name="appointment_date" type="date" class="fluent-input" required
+                     value="${esc(existing?.appointment_date || new Date().toISOString().slice(0, 10))}" />
+            </div>
+            <div class="form-group">
+              <label>Time</label>
+              <input name="appointment_time" type="time" class="fluent-input"
+                     value="${esc(existing?.appointment_time || new Date().toTimeString().slice(0, 5))}" />
+            </div>
+            <div class="form-group">
+              <label>Initial Vitals (Optional)</label>
+              <input name="vitals" class="fluent-input" value="${esc(existing?.vitals || "")}" placeholder="e.g. BP 120/80, 36.8°C, 65kg" />
+            </div>
+          </div>
+          <div class="form-group" style="margin-top:8px">
+            <label>Chief Complaint / Reason for Visit</label>
+            <input name="chief_complaint" class="fluent-input" value="${esc(existing?.chief_complaint || "")}" placeholder="e.g. Fever, cough, routine checkup..." />
+          </div>
+        </div>
+
+        <div class="drawer-footer" style="justify-content:space-between">
+          <button type="button" class="btn btn-subtle" onclick="closeDrawer()">Cancel</button>
+          <div style="display:flex; gap:8px">
+            <button type="submit" class="btn btn-outline">${isEdit ? "Save Changes" : "Save as Register"}</button>
+            <button type="button" id="btnPointToDoctor" class="btn btn-primary">Point to Doctor Checkup &rarr;</button>
+          </div>
+        </div>
+      </form>
+    `
+  );
+
+  let patientMode = "existing";
+  const toggleWrap = document.getElementById("patientModeToggle");
+  const drawerPanel = document.querySelector(".drawer-panel");
+  if (toggleWrap) {
+    toggleWrap.querySelectorAll(".seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        patientMode = btn.dataset.mode;
+        toggleWrap.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
+        document.getElementById("existingPatientBlock").classList.toggle("hidden", patientMode === "new");
+        document.getElementById("newPatientBlock").classList.toggle("hidden", patientMode !== "new");
+        if (drawerPanel) drawerPanel.classList.toggle("drawer-wide", patientMode === "new");
+      });
+    });
+  }
+
+  const submitRegistration = async (sendToDoctor = false) => {
+    const form = document.getElementById("receptionistApptForm");
+    const fd = new FormData(form);
+    const doctorName = (fd.get("doctor_name") || "").trim();
+    if (!doctorName) {
+      notify("Please select or enter a Doctor to point the patient to.", "error");
+      return;
+    }
+
+    const payload = {
+      doctor_name: doctorName,
+      appointment_date: fd.get("appointment_date"),
+      appointment_time: fd.get("appointment_time"),
+      chief_complaint: fd.get("chief_complaint"),
+      vitals: fd.get("vitals"),
+      stage: sendToDoctor ? "Meet Doctor" : (existing?.stage || "Register"),
+    };
+
+    if (!isEdit && patientMode === "new") {
+      const fullName = (fd.get("np_full_name") || "").trim();
+      if (!fullName) {
+        notify("Please enter the new patient's Full Name.", "error");
+        return;
+      }
+      payload.new_patient = {
+        full_name: fullName,
+        gender: fd.get("np_gender") || "Other",
+        dob: fd.get("np_dob") || "",
+        phone: fd.get("np_phone") || "",
+        blood_group: fd.get("np_blood_group") || "",
+        height_cm: fd.get("np_height_cm") ? Number(fd.get("np_height_cm")) : null,
+        weight_kg: fd.get("np_weight_kg") ? Number(fd.get("np_weight_kg")) : null,
+        temperature_c: fd.get("np_temperature_c") ? Number(fd.get("np_temperature_c")) : null,
+        address: fd.get("np_address") || "",
+        medical_history: fd.get("np_medical_history") || "",
+      };
+    } else {
+      payload.patient_id = fd.get("patient_id") || selectedPid;
+    }
+
+    try {
+      if (isEdit) {
+        await api(`/api/appointments/${encodeURIComponent(existing.appointment_id)}`, {
+          method: "PUT",
+          body: JSON.stringify(payload),
+        });
+        notify(
+          sendToDoctor
+            ? `Sent to ${doctorName} for checkup (Meet Doctor).`
+            : `Appointment ${existing.appointment_id} updated.`
+        );
+      } else {
+        const created = await api("/api/appointments", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+        notify(
+          sendToDoctor
+            ? `Registered ${created.patient_name || created.patient_id} & pointed to ${doctorName} for checkup.`
+            : `Registered ${created.patient_name || created.patient_id} (${created.appointment_id}).`
+        );
+      }
+      closeDrawer();
+      await renderAppointmentsPage();
+    } catch (err) {
+      notify(err.message, "error");
+    }
+  };
+
+  document.getElementById("receptionistApptForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    submitRegistration(false);
+  });
+  document.getElementById("btnPointToDoctor").addEventListener("click", () => submitRegistration(true));
+}
+
+// ============================================================================
+// HELPER: LIVE LAB & SCAN RESULTS SUMMARY FOR AN APPOINTMENT
+// ============================================================================
+function renderApptLabSummaryHtml(detail, apptDate, apptId = "") {
+  const allResults = detail?.testResults || [];
+  const allReports = detail?.medicalReports || [];
+  // Only show blood tests & scans that were added/uploaded for THIS appointment
+  const results = apptId ? allResults.filter((r) => r.appointment_id === apptId) : [];
+  const reports = apptId ? allReports.filter((r) => r.appointment_id === apptId) : [];
+
+  if (!results.length && !reports.length) {
+    return `
+      <div class="appt-lab-box">
+        <div class="muted" style="font-size:12px; padding:4px 0">
+          No lab results or scans uploaded for this appointment yet.
+          ${allResults.length || allReports.length ? `<span>(Patient has ${allResults.length} previous lab result(s) in Patient Detail.)</span>` : ""}
+        </div>
+      </div>
+    `;
+  }
+
+  const resultsHtml = results.length
+    ? `
+      <div class="appt-lab-subhead">Blood / Lab Results — This Appointment (${results.length})</div>
+      <table class="appt-mini-table">
+        <thead>
+          <tr><th>Test Name</th><th>Value</th><th>Range</th><th>Date</th><th>Status</th></tr>
+        </thead>
+        <tbody>
+          ${results
+            .map((r) => {
+              const val = r.result_value !== null && r.result_value !== undefined
+                ? `${r.result_value} ${esc(r.unit || "")}`
+                : esc(r.qualitative_value || "—");
+              const rng = r.normal_min !== null && r.normal_max !== null ? `${r.normal_min} – ${r.normal_max}` : "—";
+              return `<tr class="appt-today-row">
+                <td><strong>${esc(r.test_name)}</strong></td>
+                <td>${val}</td>
+                <td class="muted">${rng}</td>
+                <td class="muted">${esc(r.test_date || "")}</td>
+                <td>${renderStatusBadge(r.status)}</td>
+              </tr>`;
+            })
+            .join("")}
+        </tbody>
+      </table>
+    `
+    : "";
+
+  const scansHtml = reports.length
+    ? `
+      <div class="appt-lab-subhead" style="margin-top:${results.length ? "10px" : "0"}">Scans &amp; Imaging Reports — This Appointment (${reports.length})</div>
+      ${reports
+        .map(
+          (rp) => `
+          <div class="appt-scan-row">
+            <div>
+              <span class="badge badge-info">${esc(rp.report_type || "Report")}</span>
+              <strong>${esc(rp.file_name || rp.report_id)}</strong>
+              <span class="muted">· ${esc(rp.upload_date || "")}${rp.notes ? ` · ${esc(rp.notes)}` : ""}</span>
+            </div>
+            ${rp.file_name ? `<button type="button" class="btn btn-subtle btn-sm" onclick="previewAttachment('${esc(rp.report_id)}','${esc(rp.file_name)}','${esc(rp.mime_type || "")}')">View</button>` : ""}
+          </div>`
+        )
+        .join("")}
+    `
+    : "";
+
+  return `
+    <div class="appt-lab-box">
+      ${resultsHtml}
+      ${scansHtml}
+    </div>
+  `;
+}
+
+function resumeAppointmentDrawerIfPending() {
+  if (state.returnToApptTesting) {
+    const appt = state.returnToApptTesting;
+    state.returnToApptTesting = null;
+    openAppointmentTestingDrawer(appt);
+    return true;
+  }
+  if (state.returnToApptCheckup) {
+    const appt = state.returnToApptCheckup;
+    state.returnToApptCheckup = null;
+    openDoctorCheckupDrawer(appt);
+    return true;
+  }
+  return false;
+}
+
+// ============================================================================
+// 2A. DOCTOR TEST ORDER FORM (Check & Send Patient Tests to Lab)
+// ============================================================================
+function printLabOrderSlip(appt, orders, diagnosis, notes) {
+  const win = window.open("", "_blank", "width=760,height=640");
+  if (!win) {
+    notify("Popup blocked — please allow popups to print lab order.", "error");
+    return;
+  }
+  const clinicTitle = document.getElementById("sidebarBrandTitle")?.textContent?.trim() || "ClinicLab";
+  const clinicSub = document.getElementById("sidebarBrandSub")?.textContent?.trim() || "Laboratory & Imaging Request";
+  const rows = (orders || [])
+    .map(
+      (o, i) => `
+      <tr>
+        <td style="text-align:center">${i + 1}</td>
+        <td style="text-align:center; font-size:16px">${o.status === "Done" ? "&#9745;" : "&#9744;"}</td>
+        <td><strong>${esc(o.name)}</strong></td>
+        <td>${esc(o.type || "Blood Test")}</td>
+        <td>${esc(o.notes || "—")}</td>
+      </tr>`
+    )
+    .join("");
+  win.document.write(`<!DOCTYPE html><html><head><title>Lab Test Order - ${esc(appt.patient_name || appt.patient_id)}</title>
+    <style>
+      body { font-family: "Segoe UI", Arial, sans-serif; padding: 28px; color: #222; }
+      .hdr { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0078D4; padding-bottom: 10px; margin-bottom: 14px; }
+      h2 { margin: 0 0 2px; color: #005A9E; font-size: 20px; }
+      .sub { font-size: 12px; color: #555; }
+      .badge { display: inline-block; padding: 3px 9px; border-radius: 12px; background: #EFF6FC; border: 1px solid #C7E0F4; color: #005A9E; font-size: 12px; font-weight: 700; }
+      .meta { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 18px; margin: 12px 0; padding: 10px 12px; background: #F8FAFC; border: 1px solid #DDE6EF; border-radius: 6px; font-size: 13px; }
+      table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 13px; }
+      th, td { border: 1px solid #D1D5DB; padding: 8px 9px; text-align: left; }
+      th { background: #F3F6FA; color: #333; }
+      .notes-box { margin-top: 12px; padding: 8px 10px; background: #FFFBEB; border: 1px solid #FDE68A; border-radius: 5px; font-size: 12.5px; }
+      .sig { margin-top: 44px; display: flex; justify-content: space-between; font-size: 13px; }
+      @media print { body { padding: 12px; } }
+    </style></head><body>
+    <div class="hdr">
+      <div>
+        <h2>${esc(clinicTitle)} — Lab &amp; Imaging Test Request</h2>
+        <div class="sub">${esc(clinicSub)}</div>
+      </div>
+      <div style="text-align:right">
+        <div class="badge">GIVE TO LAB</div>
+        <div class="sub" style="margin-top:4px">${esc(appt.appointment_id)} · ${esc(appt.appointment_date)} ${esc(appt.appointment_time || "")}</div>
+      </div>
+    </div>
+    <div class="meta">
+      <div><strong>Patient:</strong> ${esc(appt.patient_name || appt.patient_id)} (${esc(appt.patient_id)})</div>
+      <div><strong>Ordering Doctor:</strong> ${esc(appt.doctor_name || "—")}</div>
+      <div><strong>Phone:</strong> ${esc(appt.phone || "—")}</div>
+      <div><strong>Diagnosis:</strong> ${esc(diagnosis || appt.diagnosis || "—")}</div>
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:36px; text-align:center">#</th>
+          <th style="width:48px; text-align:center">Done</th>
+          <th>Test / Scan Name</th>
+          <th style="width:130px">Category</th>
+          <th>Doctor Instructions</th>
+        </tr>
+      </thead>
+      <tbody>${rows || `<tr><td colspan="5">No tests selected.</td></tr>`}</tbody>
+    </table>
+    ${notes ? `<div class="notes-box"><strong>Clinical Notes for Lab:</strong> ${esc(notes)}</div>` : ""}
+    <div class="sig">
+      <div>Lab Received By / Time: _______________________</div>
+      <div>Doctor Signature: _______________________</div>
+    </div>
+    <script>window.print();<\/script>
+  </body></html>`);
+  win.document.close();
+}
+
+async function openSkipTestToMedicine(existing) {
+  if (!existing || !existing.appointment_id) return;
+  try {
+    const updated = await api(`/api/appointments/${encodeURIComponent(existing.appointment_id)}`, {
+      method: "PUT",
+      body: JSON.stringify({ stage: "Give Medicine" }),
+    });
+    notify(`Skipped test → moved ${existing.patient_name || existing.patient_id} directly to Give Medicine.`);
+    await renderAppointmentsPage();
+    openGiveMedicineDrawer(updated);
+  } catch (err) {
+    notify(err.message, "error");
+  }
+}
+
+async function openDoctorTestOrderDrawer(existing) {
+  if (!existing || !existing.appointment_id) return;
+  const catalog = state.catalog?.length ? state.catalog : await api("/api/catalog").catch(() => []);
+  let testOrders = parseInitialTestOrders(existing);
+
+  const drawerPanel = document.querySelector(".drawer-panel");
+  if (drawerPanel) drawerPanel.classList.add("drawer-wide");
+
+  const hasOrder = (name) => testOrders.some((o) => o.name.toLowerCase() === name.toLowerCase());
+
+  const renderFormBody = () => `
+    <div class="doc-order-group">
+      <div class="doc-order-label">1. Blood / Lab Tests (Click to check)</div>
+      <div class="doc-chip-grid">
+        ${QUICK_BLOOD_TESTS.map(
+          (t) => `<button type="button" class="doc-test-chip ${hasOrder(t) ? "selected" : ""}" data-quick-test="${esc(t)}" data-quick-type="Blood Test">${hasOrder(t) ? "&#10003; " : "+ "}${esc(t)}</button>`
+        ).join("")}
+      </div>
+    </div>
+    <div class="doc-order-group" style="margin-top:10px">
+      <div class="doc-order-label">2. Imaging &amp; Non-Blood Scans (Click to check)</div>
+      <div class="doc-chip-grid">
+        ${QUICK_IMAGING_TESTS.map(
+          (t) => `<button type="button" class="doc-test-chip scan ${hasOrder(t) ? "selected" : ""}" data-quick-test="${esc(t)}" data-quick-type="Imaging / Scan">${hasOrder(t) ? "&#10003; " : "+ "}${esc(t)}</button>`
+        ).join("")}
+      </div>
+    </div>
+    <div class="doc-custom-order-row" style="margin-top:10px">
+      <select id="dtoCatalogSelect" class="fluent-select" style="flex:1; min-width:170px">
+        <option value="">-- Add specific test from catalog --</option>
+        ${catalog.map((c) => `<option value="${esc(c.test_name)}">${esc(c.test_name)} (${esc(c.category || "Lab")})</option>`).join("")}
+      </select>
+      <input id="dtoCustomInput" class="fluent-input" style="flex:1; min-width:150px" placeholder="Or type custom test..." />
+      <select id="dtoCustomType" class="fluent-select" style="width:140px">
+        <option value="Blood Test">Blood Test</option>
+        <option value="Imaging / Scan">Imaging / Scan</option>
+      </select>
+      <button type="button" id="btnDtoAddCustom" class="btn btn-outline btn-sm">+ Add</button>
+    </div>
+    <div style="margin-top:12px">
+      <div class="doc-order-label">Selected Tests to Send to Lab (${testOrders.length})</div>
+      <div class="test-order-list">
+        ${
+          testOrders.length
+            ? testOrders
+                .map(
+                  (o, idx) => `
+                <div class="test-order-item">
+                  <span class="test-order-name">${esc(o.name)}</span>
+                  <span class="badge ${o.type === "Imaging / Scan" ? "badge-info" : "badge-Low"}">${esc(o.type)}</span>
+                  <input type="text" class="fluent-input doc-order-note-input" data-note-idx="${idx}" value="${esc(o.notes || "")}" placeholder="Instruction for Lab (e.g. Fasting)" />
+                  <button type="button" class="btn btn-subtle btn-sm doc-order-rm" data-rm-idx="${idx}" title="Remove">&times;</button>
+                </div>`
+                )
+                .join("")
+            : `<div class="muted" style="font-size:12.5px; padding:6px 0">Click any Blood Test or Scan above to select tests for the Lab.</div>`
+        }
+      </div>
+    </div>
+  `;
+
+  openDrawer(
+    `Doctor Test Order → Lab: ${existing.patient_name || existing.patient_id}`,
+    `
+      <form id="doctorTestOrderForm" class="drawer-form">
+        <div class="appt-summary-strip">
+          <span><strong>Patient:</strong> ${esc(existing.patient_name || existing.patient_id)} (${esc(existing.patient_id)})</span>
+          <span><strong>Doctor:</strong> ${esc(existing.doctor_name || "Unassigned")}</span>
+          <span><strong>Visit:</strong> ${esc(existing.appointment_date)} ${esc(existing.appointment_time || "")}</span>
+        </div>
+
+        <div class="appt-section">
+          <div class="appt-section-title">Doctor Clinical Note &amp; Diagnosis</div>
+          <div class="form-grid">
+            <div class="form-group">
+              <label>Diagnosis / Reason for Test</label>
+              <input name="diagnosis" class="fluent-input" value="${esc(existing.diagnosis || "")}" placeholder="e.g. Suspected infection, Diabetes check..." />
+            </div>
+            <div class="form-group">
+              <label>Consultation Notes</label>
+              <input name="consultation_notes" class="fluent-input" value="${esc(existing.consultation_notes || "")}" placeholder="Notes for Lab / Imaging..." />
+            </div>
+          </div>
+        </div>
+
+        <div class="appt-section">
+          <div class="appt-section-title">Check Tests to Send to Lab</div>
+          <div id="dtoBuilderHost">${renderFormBody()}</div>
+        </div>
+
+        <div class="drawer-footer" style="justify-content:space-between; flex-wrap:wrap; gap:8px">
+          <div style="display:flex; gap:8px">
+            <button type="button" class="btn btn-subtle" onclick="closeDrawer()">Cancel</button>
+            <button type="button" id="btnPrintLabOrder" class="btn btn-outline">&#128424; Print Give to Lab</button>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap">
+            <button type="submit" class="btn btn-outline">Save Draft</button>
+            <button type="button" id="btnNoTestToMedicine" class="btn btn-outline" title="Skip lab test and prescribe medicine directly">&#128138; No Test &rarr; Give Medicine</button>
+            <button type="button" id="btnSendToLab" class="btn btn-primary">Send to Lab (4. Test) &rarr;</button>
+          </div>
+        </div>
+      </form>
+    `
+  );
+
+  const bindDto = () => {
+    const host = document.getElementById("dtoBuilderHost");
+    if (!host) return;
+    host.querySelectorAll("[data-quick-test]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const name = btn.dataset.quickTest;
+        const type = btn.dataset.quickType || "Blood Test";
+        const idx = testOrders.findIndex((o) => o.name.toLowerCase() === name.toLowerCase());
+        if (idx >= 0) testOrders.splice(idx, 1);
+        else testOrders.push({ name, type, status: "Pending", notes: "" });
+        host.innerHTML = renderFormBody();
+        bindDto();
+      });
+    });
+    const catSel = document.getElementById("dtoCatalogSelect");
+    if (catSel) {
+      catSel.addEventListener("change", () => {
+        const val = catSel.value.trim();
+        if (!val) return;
+        if (!hasOrder(val)) testOrders.push({ name: val, type: "Blood Test", status: "Pending", notes: "" });
+        host.innerHTML = renderFormBody();
+        bindDto();
+      });
+    }
+    const addBtn = document.getElementById("btnDtoAddCustom");
+    if (addBtn) {
+      addBtn.addEventListener("click", () => {
+        const inp = document.getElementById("dtoCustomInput");
+        const typeSel = document.getElementById("dtoCustomType");
+        const name = (inp?.value || "").trim();
+        if (!name) return;
+        if (!hasOrder(name)) testOrders.push({ name, type: typeSel?.value || "Blood Test", status: "Pending", notes: "" });
+        host.innerHTML = renderFormBody();
+        bindDto();
+      });
+    }
+    host.querySelectorAll(".doc-order-note-input").forEach((inp) => {
+      inp.addEventListener("input", () => {
+        const i = Number(inp.dataset.noteIdx);
+        if (testOrders[i]) testOrders[i].notes = inp.value;
+      });
+    });
+    host.querySelectorAll(".doc-order-rm").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        testOrders.splice(Number(btn.dataset.rmIdx), 1);
+        host.innerHTML = renderFormBody();
+        bindDto();
+      });
+    });
+  };
+  bindDto();
+
+  const saveOrder = async (sendToLab = false) => {
+    if (sendToLab && !testOrders.length) {
+      notify("Please check at least one Blood Test or Scan before sending to Lab.", "error");
+      return;
+    }
+    const fd = new FormData(document.getElementById("doctorTestOrderForm"));
+    const payload = {
+      diagnosis: (fd.get("diagnosis") || "").trim(),
+      consultation_notes: (fd.get("consultation_notes") || "").trim(),
+      test_orders: testOrders,
+      ordered_tests: testOrders.map((o) => o.name).join(", "),
+      stage: sendToLab ? "Test" : existing.stage,
+    };
+    try {
+      await api(`/api/appointments/${encodeURIComponent(existing.appointment_id)}`, {
+        method: "PUT",
+        body: JSON.stringify(payload),
+      });
+      notify(
+        sendToLab
+          ? `Sent ${testOrders.length} test(s) for ${existing.patient_name || existing.patient_id} to Lab (4. Test).`
+          : "Doctor test order saved."
+      );
+      closeDrawer();
+      await renderAppointmentsPage();
+    } catch (err) {
+      notify(err.message, "error");
+    }
+  };
+
+  document.getElementById("btnPrintLabOrder").addEventListener("click", () => {
+    if (!testOrders.length) {
+      notify("Please check at least one test before printing the Lab Order.", "error");
+      return;
+    }
+    const fd = new FormData(document.getElementById("doctorTestOrderForm"));
+    printLabOrderSlip(
+      existing,
+      testOrders,
+      (fd.get("diagnosis") || "").trim(),
+      (fd.get("consultation_notes") || "").trim()
+    );
+  });
+  document.getElementById("doctorTestOrderForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    saveOrder(false);
+  });
+  document.getElementById("btnNoTestToMedicine").addEventListener("click", async () => {
+    const fd = new FormData(document.getElementById("doctorTestOrderForm"));
+    try {
+      const updated = await api(`/api/appointments/${encodeURIComponent(existing.appointment_id)}`, {
+        method: "PUT",
+        body: JSON.stringify({
+          diagnosis: (fd.get("diagnosis") || "").trim(),
+          consultation_notes: (fd.get("consultation_notes") || "").trim(),
+          stage: "Give Medicine",
+        }),
+      });
+      notify(`Consultation saved (no test) → opened Give Medicine.`);
+      await renderAppointmentsPage();
+      openGiveMedicineDrawer(updated);
+    } catch (err) {
+      notify(err.message, "error");
+    }
+  });
+  document.getElementById("btnSendToLab").addEventListener("click", () => saveOrder(true));
+}
+
+// ============================================================================
+// 2B. GIVE MEDICINE DRAWER (STEP 5: Doctor Add Medicine & Dispense Prescription)
+// ============================================================================
+function printPrescriptionSlip(appt, meds, diagnosis) {
+  const win = window.open("", "_blank", "width=760,height=640");
+  if (!win) {
+    notify("Popup blocked — please allow popups to print prescription.", "error");
+    return;
+  }
+  const rows = meds
+    .map(
+      (m, i) => `
+      <tr>
+        <td>${i + 1}</td>
+        <td><strong>${esc(m.name)}</strong>${m.notes ? `<div style="font-size:11px;color:#555">${esc(m.notes)}</div>` : ""}</td>
+        <td>${esc(m.dosage || "—")}</td>
+        <td>${esc(m.frequency || "—")}</td>
+        <td>${esc(m.days ? `${m.days}d` : "—")}</td>
+        <td>${esc(m.qty || "—")}</td>
+      </tr>`
+    )
+    .join("");
+  win.document.write(`<!DOCTYPE html><html><head><title>Prescription - ${esc(appt.patient_name || appt.patient_id)}</title>
+    <style>
+      body { font-family: "Segoe UI", Arial, sans-serif; padding: 28px; color: #222; }
+      h2 { margin: 0 0 4px; color: #005A9E; }
+      .meta { display: flex; flex-wrap: wrap; gap: 18px; margin: 14px 0; padding: 10px 12px; background: #F3F8FC; border: 1px solid #C7E0F4; border-radius: 6px; font-size: 13px; }
+      table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 13px; }
+      th, td { border: 1px solid #DDD; padding: 7px 9px; text-align: left; }
+      th { background: #F4F4F4; }
+      .sig { margin-top: 42px; display: flex; justify-content: space-between; font-size: 13px; }
+    </style></head><body>
+    <h2>Medical Prescription (Rx)</h2>
+    <div style="font-size:12px;color:#666">Appointment: ${esc(appt.appointment_id)} · Date: ${esc(appt.appointment_date)}</div>
+    <div class="meta">
+      <div><strong>Patient:</strong> ${esc(appt.patient_name || appt.patient_id)} (${esc(appt.patient_id)})</div>
+      <div><strong>Doctor:</strong> ${esc(appt.doctor_name || "—")}</div>
+      <div><strong>Diagnosis:</strong> ${esc(diagnosis || appt.diagnosis || "—")}</div>
+    </div>
+    <table>
+      <thead><tr><th>#</th><th>Medicine</th><th>Dosage</th><th>Frequency</th><th>Duration</th><th>Qty</th></tr></thead>
+      <tbody>${rows || `<tr><td colspan="6">No medicines listed.</td></tr>`}</tbody>
+    </table>
+    <div class="sig">
+      <div>Next Visit: <strong>${esc(appt.next_appointment_date || "As needed")}</strong></div>
+      <div>Doctor Signature: _______________________</div>
+    </div>
+    <script>window.print();<\/script>
+  </body></html>`);
+  win.document.close();
+}
+
+async function openGiveMedicineDrawer(existing) {
+  if (!existing || !existing.appointment_id) return;
+  const selectedPid = existing.patient_id;
+  const canPrescribe = state.role === "Doctor" || state.role === "Admin";
+  const detail = await api(`/api/patients/${encodeURIComponent(selectedPid)}`).catch(() => ({
+    testResults: [],
+    medicalReports: [],
+  }));
+
+  let medications = Array.isArray(existing.medications) && existing.medications.length
+    ? existing.medications.map((m) => ({ ...m }))
+    : [];
+
+  const drawerPanel = document.querySelector(".drawer-panel");
+  if (drawerPanel) drawerPanel.classList.add("drawer-wide");
+
+  const renderMedsTable = () => {
+    if (!medications.length) {
+      return canPrescribe
+        ? `<div class="muted" style="font-size:12.5px; padding:8px 0">No medicine added yet. Click a quick medicine chip above or use the form below to add medicine for the Nurse to dispense.</div>`
+        : `<div class="appt-order-banner" style="margin:6px 0 0">
+             <div class="appt-order-label">Waiting for Doctor Approval</div>
+             <div class="appt-order-text" style="font-size:12.5px">Doctor has not added/approved medicines for this patient yet. Once the Doctor saves the prescription, you can print and accept it here.</div>
+           </div>`;
+    }
+    return `
+      <table class="appt-mini-table med-rx-table">
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>Medicine</th>
+            <th>Dosage</th>
+            <th>Frequency</th>
+            <th>Days</th>
+            <th>Qty</th>
+            <th>Given</th>
+            ${canPrescribe ? `<th></th>` : ""}
+          </tr>
+        </thead>
+        <tbody>
+          ${medications
+            .map(
+              (m, idx) => `
+            <tr class="${m.dispensed ? "med-dispensed-row" : ""}">
+              <td>${idx + 1}</td>
+              <td>
+                <strong>${esc(m.name)}</strong>
+                ${m.notes ? `<div class="muted" style="font-size:11px">${esc(m.notes)}</div>` : ""}
+              </td>
+              <td>${esc(m.dosage || "—")}</td>
+              <td>${esc(m.frequency || "—")}</td>
+              <td>${esc(m.days ? `${m.days}d` : "—")}</td>
+              <td>${esc(m.qty || "—")}</td>
+              <td style="text-align:center">
+                <input type="checkbox" class="med-disp-cb" data-idx="${idx}" ${m.dispensed ? "checked" : ""} title="Mark medicine given to patient" />
+              </td>
+              ${
+                canPrescribe
+                  ? `<td><button type="button" class="btn btn-subtle btn-sm med-rm-btn" data-idx="${idx}" title="Remove">&times;</button></td>`
+                  : ""
+              }
+            </tr>`
+            )
+            .join("")}
+        </tbody>
+      </table>
+    `;
+  };
+
+  openDrawer(
+    canPrescribe
+      ? `Doctor Prescribe Medicine (Rx): ${existing.patient_name || existing.patient_id}`
+      : `Nurse Dispense Medicine: ${existing.patient_name || existing.patient_id}`,
+    `
+      <form id="giveMedicineForm" class="drawer-form">
+        <div class="appt-summary-strip">
+          <span><strong>Patient:</strong> ${esc(existing.patient_name || existing.patient_id)} (${esc(existing.patient_id)})</span>
+          <span><strong>Doctor:</strong> ${esc(existing.doctor_name || "Unassigned")}</span>
+          <span><strong>Date:</strong> ${esc(existing.appointment_date)}</span>
+          ${
+            !canPrescribe
+              ? medications.length
+                ? `<span class="badge badge-Normal">&#10003; Approved by Doctor</span>`
+                : `<span class="badge badge-High">&#9203; Waiting for Doctor</span>`
+              : `<span class="badge badge-info">5. Give Medicine</span>`
+          }
+        </div>
+
+        <details class="appt-section appt-collapsible" ${canPrescribe ? "open" : ""}>
+          <summary class="appt-section-title appt-collapse-summary">
+            <span>
+              <span class="appt-collapse-caret">&#9656;</span>
+              1. Final Diagnosis &amp; Lab Results Review
+            </span>
+            <span class="appt-collapse-meta">
+              ${existing.diagnosis ? `<span class="badge badge-info">${esc(existing.diagnosis)}</span>` : ""}
+              <span class="badge badge-Low">${(detail.testResults || []).length} Lab</span>
+              <span class="badge badge-info">${(detail.medicalReports || []).length} Scans</span>
+              <span class="muted" style="font-size:11px; font-weight:500; text-transform:none">(Click to expand / collapse)</span>
+            </span>
+          </summary>
+          <div class="appt-collapse-body">
+            <div class="form-group">
+              <label>Final Diagnosis</label>
+              <input name="diagnosis" id="medDiagnosisInput" class="fluent-input" ${canPrescribe ? "" : "readonly"} value="${esc(existing.diagnosis || "")}" placeholder="${canPrescribe ? "Confirmed diagnosis after test results" : "No diagnosis recorded yet"}" />
+            </div>
+            ${renderApptLabSummaryHtml(detail, existing.appointment_date, existing.appointment_id)}
+          </div>
+        </details>
+
+        <div class="appt-section">
+          <div class="appt-section-title">${canPrescribe ? "2. Doctor Add Medicine (Approve for Nurse)" : "2. Doctor Approved Prescription (Print & Give to Patient)"}</div>
+          ${
+            canPrescribe
+              ? `
+                <div class="doc-order-label">Quick-Add Common Medicines (Click to add)</div>
+                <div class="doc-chip-grid" id="quickMedChips">
+                  ${QUICK_MEDICINES.map(
+                    (qm, i) => `<button type="button" class="doc-test-chip" data-qmed-idx="${i}">+ ${esc(qm.name)}</button>`
+                  ).join("")}
+                </div>
+
+                <div class="med-add-grid" style="margin-top:10px">
+                  <div class="form-group">
+                    <label>Medicine Name <span class="req">*</span></label>
+                    <input id="medNameInput" class="fluent-input" placeholder="e.g. Paracetamol 500mg" />
+                  </div>
+                  <div class="form-group">
+                    <label>Dosage</label>
+                    <input id="medDosageInput" class="fluent-input" value="1 tab" placeholder="e.g. 1 tab / 5ml" />
+                  </div>
+                  <div class="form-group">
+                    <label>Frequency</label>
+                    <select id="medFreqSelect" class="fluent-select">
+                      ${MED_FREQUENCIES.map((f) => `<option value="${esc(f)}">${esc(f)}</option>`).join("")}
+                    </select>
+                  </div>
+                  <div class="form-group">
+                    <label>Days</label>
+                    <input id="medDaysInput" type="number" min="1" class="fluent-input" value="5" placeholder="Days" />
+                  </div>
+                  <div class="form-group">
+                    <label>Qty</label>
+                    <input id="medQtyInput" type="number" min="1" class="fluent-input" value="15" placeholder="Total Qty" />
+                  </div>
+                  <div class="form-group">
+                    <label>Instruction / Note</label>
+                    <input id="medNotesInput" class="fluent-input" placeholder="e.g. After meal" />
+                  </div>
+                </div>
+                <div style="margin-top:8px; display:flex; justify-content:flex-end">
+                  <button type="button" id="btnAddMedicineRow" class="btn btn-outline btn-sm">+ Add Medicine to Prescription</button>
+                </div>
+              `
+              : ""
+          }
+
+          <div style="margin-top:10px">
+            <div class="doc-order-label">Prescription List (<span id="medCountBadge">${medications.length}</span>)</div>
+            <div id="medsTableHost">${renderMedsTable()}</div>
+          </div>
+        </div>
+
+        ${
+          canPrescribe
+            ? `
+              <div class="appt-section">
+                <div class="appt-section-title">3. Next Follow-up &amp; Finish</div>
+                <div class="form-grid">
+                  <div class="form-group">
+                    <label>Next Appointment Date</label>
+                    <input name="next_appointment_date" type="date" class="fluent-input" value="${esc(existing.next_appointment_date || "")}" />
+                  </div>
+                  <div class="form-group">
+                    <label>Follow-up Notes</label>
+                    <input name="next_notes" class="fluent-input" value="${esc(existing.next_notes || "")}" placeholder="e.g. Return in 2 weeks if symptoms persist" />
+                  </div>
+                </div>
+                <label class="perm-item" style="margin-top:8px">
+                  <input type="checkbox" name="create_followup" />
+                  <span>Auto-create next follow-up appointment at <strong>Register</strong> stage</span>
+                </label>
+              </div>
+            `
+            : ""
+        }
+
+        <div class="drawer-footer" style="justify-content:space-between; flex-wrap:wrap; gap:8px">
+          <div style="display:flex; gap:8px">
+            <button type="button" class="btn btn-subtle" onclick="closeDrawer()">Cancel</button>
+            <button type="button" id="btnPrintRx" class="btn btn-outline" ${!medications.length ? "disabled" : ""}>&#128424; Print Rx</button>
+          </div>
+          <div style="display:flex; gap:8px">
+            ${
+              canPrescribe
+                ? `
+                  <button type="submit" class="btn btn-outline">Approve &amp; Save for Nurse</button>
+                  <button type="button" id="btnGiveAndFinish" class="btn btn-primary">Give Medicine &amp; Finish &rarr;</button>
+                `
+                : `
+                  <button type="button" id="btnGiveAndFinish" class="btn btn-primary" ${!medications.length ? "disabled" : ""}>&#10003; Accept &amp; Give to Patient &rarr; Finish</button>
+                `
+            }
+          </div>
+        </div>
+      </form>
+    `
+  );
+
+  const refreshMedsUi = () => {
+    document.getElementById("medsTableHost").innerHTML = renderMedsTable();
+    document.getElementById("medCountBadge").textContent = String(medications.length);
+    const printBtn = document.getElementById("btnPrintRx");
+    if (printBtn) printBtn.disabled = !medications.length;
+    if (!canPrescribe) {
+      const finBtn = document.getElementById("btnGiveAndFinish");
+      if (finBtn) finBtn.disabled = !medications.length;
+    }
+    document.querySelectorAll("#medsTableHost .med-disp-cb").forEach((cb) => {
+      cb.addEventListener("change", () => {
+        const i = Number(cb.dataset.idx);
+        if (medications[i]) medications[i].dispensed = cb.checked;
+        refreshMedsUi();
+      });
+    });
+    document.querySelectorAll("#medsTableHost .med-rm-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        medications.splice(Number(btn.dataset.idx), 1);
+        refreshMedsUi();
+      });
+    });
+  };
+  refreshMedsUi();
+
+  document.querySelectorAll("#quickMedChips [data-qmed-idx]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const tpl = QUICK_MEDICINES[Number(btn.dataset.qmedIdx)];
+      if (!tpl) return;
+      medications.push({ ...tpl, dispensed: false });
+      refreshMedsUi();
+    });
+  });
+
+  const addMedBtn = document.getElementById("btnAddMedicineRow");
+  if (addMedBtn) {
+    addMedBtn.addEventListener("click", () => {
+      const nameEl = document.getElementById("medNameInput");
+      const name = (nameEl.value || "").trim();
+      if (!name) {
+        notify("Please enter a Medicine Name.", "error");
+        nameEl.focus();
+        return;
+      }
+      medications.push({
+        name,
+        dosage: (document.getElementById("medDosageInput").value || "").trim(),
+        frequency: (document.getElementById("medFreqSelect").value || "").trim(),
+        days: (document.getElementById("medDaysInput").value || "").trim(),
+        qty: (document.getElementById("medQtyInput").value || "").trim(),
+        notes: (document.getElementById("medNotesInput").value || "").trim(),
+        dispensed: false,
+      });
+      nameEl.value = "";
+      document.getElementById("medNotesInput").value = "";
+      refreshMedsUi();
+      nameEl.focus();
+    });
+  }
+
+  document.getElementById("btnPrintRx").addEventListener("click", () => {
+    if (!medications.length) {
+      notify("No doctor-approved medicines to print yet.", "error");
+      return;
+    }
+    const diag = document.getElementById("medDiagnosisInput")?.value || existing.diagnosis || "";
+    printPrescriptionSlip(existing, medications, diag);
+  });
+
+  const saveMedicine = async (finishVisit = false) => {
+    if (!canPrescribe && !medications.length) {
+      notify("Waiting for Doctor to add/approve medicine before dispensing.", "error");
+      return;
+    }
+    if (canPrescribe && finishVisit && !medications.length && !confirm("No medicine added yet. Finish this appointment anyway?")) {
+      return;
+    }
+    const fd = new FormData(document.getElementById("giveMedicineForm"));
+    const finalMeds = finishVisit
+      ? medications.map((m) => ({ ...m, dispensed: true }))
+      : medications;
+    const payload = canPrescribe
+      ? {
+          diagnosis: (fd.get("diagnosis") || "").trim(),
+          medications: finalMeds,
+          next_appointment_date: (fd.get("next_appointment_date") || "").trim(),
+          next_notes: (fd.get("next_notes") || "").trim(),
+          create_followup: fd.get("create_followup") === "on",
+          stage: finishVisit ? "Finish" : "Give Medicine",
+        }
+      : {
+          medications: finalMeds,
+          stage: "Finish",
+        };
+    try {
+      const res = await api(`/api/appointments/${encodeURIComponent(existing.appointment_id)}`, {
+        method: "PUT",
+        body: JSON.stringify(payload),
+      });
+      notify(
+        res.followup_created
+          ? `Medicine given & finished! Follow-up ${res.followup_created} registered.`
+          : finishVisit
+          ? `Accepted & medicine given to ${existing.patient_name || existing.patient_id}.`
+          : `Prescription approved & saved for Nurse (${finalMeds.length} medicine(s)).`
+      );
+      closeDrawer();
+      await renderAppointmentsPage();
+    } catch (err) {
+      notify(err.message, "error");
+    }
+  };
+
+  document.getElementById("giveMedicineForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    saveMedicine(false);
+  });
+  document.getElementById("btnGiveAndFinish").addEventListener("click", () => saveMedicine(true));
+}
+
+// ============================================================================
+// 2C. DOCTOR DISCUSS RESULT DRAWER (Patient Returns After Test to Discuss Problem)
+// ============================================================================
+async function openDiscussResultDrawer(existing) {
+  if (!existing || !existing.appointment_id) return;
+  const selectedPid = existing.patient_id;
+  const detail = await api(`/api/patients/${encodeURIComponent(selectedPid)}`).catch(() => ({
+    testResults: [],
+    medicalReports: [],
+  }));
+
+  const results = detail.testResults || [];
+  const criticalCnt = results.filter((r) => r.status === "Critical").length;
+  const highLowCnt = results.filter((r) => r.status === "High" || r.status === "Low").length;
+
+  const drawerPanel = document.querySelector(".drawer-panel");
+  if (drawerPanel) drawerPanel.classList.add("drawer-wide");
+
+  openDrawer(
+    `Discuss Test Results: ${existing.patient_name || existing.patient_id} (${existing.appointment_id})`,
+    `
+      <form id="discussResultForm" class="drawer-form">
+        <div class="appt-summary-strip">
+          <span><strong>Patient:</strong> ${esc(existing.patient_name || existing.patient_id)} (${esc(existing.patient_id)})</span>
+          <span><strong>Doctor:</strong> ${esc(existing.doctor_name || "Unassigned")}</span>
+          <span><strong>Chief Complaint:</strong> ${esc(existing.chief_complaint || "—")}</span>
+          ${
+            criticalCnt
+              ? `<span class="badge badge-Critical">${criticalCnt} Critical</span>`
+              : highLowCnt
+              ? `<span class="badge badge-High">${highLowCnt} Abnormal</span>`
+              : `<span class="badge badge-Normal">All Normal</span>`
+          }
+        </div>
+
+        <div class="appt-section">
+          <div class="appt-section-title">1. Completed Lab &amp; Imaging Results</div>
+          ${renderApptLabSummaryHtml(detail, existing.appointment_date, existing.appointment_id)}
+        </div>
+
+        <div class="appt-section">
+          <div class="appt-section-title">2. Post-Test Discussion &amp; Problem Assessment</div>
+          <div class="form-group">
+            <label>Confirmed Diagnosis / Clinical Impression</label>
+            <input name="diagnosis" class="fluent-input" value="${esc(existing.diagnosis || "")}" placeholder="Diagnosis after reviewing test results" />
+          </div>
+          <div class="form-group" style="margin-top:8px">
+            <label>Discussion with Patient / Problem &amp; Advice Notes</label>
+            <textarea name="consultation_notes" rows="3" class="fluent-textarea" placeholder="Explain lab/scan findings, patient questions, lifestyle advice, or treatment plan...">${esc(existing.consultation_notes || "")}</textarea>
+          </div>
+        </div>
+
+        <div class="appt-section">
+          <div class="appt-section-title">3. Follow-up (Optional if Finishing Without Medicine)</div>
+          <div class="form-grid">
+            <div class="form-group">
+              <label>Next Appointment Date</label>
+              <input name="next_appointment_date" type="date" class="fluent-input" value="${esc(existing.next_appointment_date || "")}" />
+            </div>
+            <div class="form-group">
+              <label>Follow-up Notes</label>
+              <input name="next_notes" class="fluent-input" value="${esc(existing.next_notes || "")}" placeholder="e.g. Recheck in 3 months" />
+            </div>
+          </div>
+          <label class="perm-item" style="margin-top:8px">
+            <input type="checkbox" name="create_followup" />
+            <span>Auto-create next follow-up appointment at <strong>Register</strong> stage</span>
+          </label>
+        </div>
+
+        <div class="drawer-footer" style="justify-content:space-between; flex-wrap:wrap; gap:8px">
+          <button type="button" class="btn btn-subtle" onclick="closeDrawer()">Cancel</button>
+          <div style="display:flex; gap:8px; flex-wrap:wrap">
+            <button type="submit" class="btn btn-outline">Save Discussion</button>
+            <button type="button" id="btnDiscussFinishOnly" class="btn btn-outline">&#10003; Finish (No Medicine)</button>
+            <button type="button" id="btnDiscussToMedicine" class="btn btn-primary">Prescribe &rarr; Give Medicine</button>
+          </div>
+        </div>
+      </form>
+    `
+  );
+
+  const saveDiscussion = async (targetStage) => {
+    const fd = new FormData(document.getElementById("discussResultForm"));
+    const payload = {
+      diagnosis: (fd.get("diagnosis") || "").trim(),
+      consultation_notes: (fd.get("consultation_notes") || "").trim(),
+      next_appointment_date: (fd.get("next_appointment_date") || "").trim(),
+      next_notes: (fd.get("next_notes") || "").trim(),
+      create_followup: fd.get("create_followup") === "on",
+      stage: targetStage,
+    };
+    try {
+      const res = await api(`/api/appointments/${encodeURIComponent(existing.appointment_id)}`, {
+        method: "PUT",
+        body: JSON.stringify(payload),
+      });
+      notify(
+        res.followup_created
+          ? `Discussion saved (${targetStage}) & follow-up ${res.followup_created} registered.`
+          : `Discussion saved → moved to '${targetStage}'.`
+      );
+      closeDrawer();
+      await renderAppointmentsPage();
+    } catch (err) {
+      notify(err.message, "error");
+    }
+  };
+
+  document.getElementById("discussResultForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    saveDiscussion(existing.stage || "Discuss Result");
+  });
+  document.getElementById("btnDiscussFinishOnly").addEventListener("click", () => saveDiscussion("Finish"));
+  document.getElementById("btnDiscussToMedicine").addEventListener("click", () => saveDiscussion("Give Medicine"));
+}
+
+// ============================================================================
+// 2D. COMPLETED VISIT REPORT DRAWER & PRINTABLE SUMMARY (AFTER FINISH)
+// ============================================================================
+function printVisitReport(appt, detail) {
+  const win = window.open("", "_blank", "width=820,height=720");
+  if (!win) {
+    notify("Popup blocked — please allow popups to print visit report.", "error");
+    return;
+  }
+  const clinicTitle = document.getElementById("sidebarBrandTitle")?.textContent?.trim() || "ClinicLab";
+  const clinicSub = document.getElementById("sidebarBrandSub")?.textContent?.trim() || "Clinical Visit Report";
+  const meds = Array.isArray(appt.medications) ? appt.medications : [];
+  const displayResults = (detail?.testResults || []).filter((r) => appt.appointment_id && r.appointment_id === appt.appointment_id);
+
+  const medRows = meds.length
+    ? meds
+        .map(
+          (m, i) => `<tr>
+            <td>${i + 1}</td>
+            <td><strong>${esc(m.name)}</strong>${m.notes ? `<div style="font-size:11px;color:#555">${esc(m.notes)}</div>` : ""}</td>
+            <td>${esc(m.dosage || "—")}</td>
+            <td>${esc(m.frequency || "—")}</td>
+            <td>${esc(m.days ? `${m.days}d` : "—")}</td>
+            <td>${esc(m.qty || "—")}</td>
+          </tr>`
+        )
+        .join("")
+    : `<tr><td colspan="6">${esc(appt.prescription || "No medications prescribed.")}</td></tr>`;
+
+  const labRows = displayResults.length
+    ? displayResults
+        .map((r) => {
+          const val = r.result_value !== null && r.result_value !== undefined ? `${r.result_value} ${esc(r.unit || "")}` : esc(r.qualitative_value || "—");
+          const rng = r.normal_min !== null && r.normal_max !== null ? `${r.normal_min} – ${r.normal_max}` : "—";
+          return `<tr><td><strong>${esc(r.test_name)}</strong></td><td>${val}</td><td>${rng}</td><td>${esc(r.test_date || "")}</td><td><strong>${esc(r.status)}</strong></td></tr>`;
+        })
+        .join("")
+    : `<tr><td colspan="5">No lab test results for this visit.</td></tr>`;
+
+  win.document.write(`<!DOCTYPE html><html><head><title>Visit Report - ${esc(appt.patient_name || appt.patient_id)}</title>
+    <style>
+      body { font-family: "Segoe UI", Arial, sans-serif; padding: 26px; color: #222; }
+      .hdr { display: flex; justify-content: space-between; border-bottom: 2px solid #0078D4; padding-bottom: 10px; margin-bottom: 14px; }
+      h2 { margin: 0 0 2px; color: #005A9E; }
+      h3 { margin: 16px 0 6px; font-size: 14px; color: #005A9E; text-transform: uppercase; }
+      .meta { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 18px; padding: 10px 12px; background: #F8FAFC; border: 1px solid #DDE6EF; border-radius: 6px; font-size: 13px; }
+      table { width: 100%; border-collapse: collapse; margin-top: 6px; font-size: 12.5px; }
+      th, td { border: 1px solid #D1D5DB; padding: 6px 8px; text-align: left; }
+      th { background: #F3F6FA; }
+      .sig { margin-top: 40px; display: flex; justify-content: space-between; font-size: 13px; }
+    </style></head><body>
+    <div class="hdr">
+      <div><h2>${esc(clinicTitle)} — Clinical Visit Report</h2><div style="font-size:12px;color:#555">${esc(clinicSub)}</div></div>
+      <div style="text-align:right;font-size:12px"><strong>${esc(appt.appointment_id)}</strong><br/>Date: ${esc(appt.appointment_date)} ${esc(appt.appointment_time || "")}</div>
+    </div>
+    <div class="meta">
+      <div><strong>Patient:</strong> ${esc(appt.patient_name || appt.patient_id)} (${esc(appt.patient_id)})</div>
+      <div><strong>Doctor:</strong> ${esc(appt.doctor_name || "—")}</div>
+      <div><strong>Chief Complaint:</strong> ${esc(appt.chief_complaint || "—")}</div>
+      <div><strong>Vitals:</strong> ${esc(appt.vitals || "—")}</div>
+      <div><strong>Diagnosis:</strong> ${esc(appt.diagnosis || "—")}</div>
+      <div><strong>Next Follow-up:</strong> ${esc(appt.next_appointment_date || "As needed")}</div>
+    </div>
+    ${appt.consultation_notes ? `<h3>Consultation &amp; Discussion Notes</h3><div style="font-size:13px">${esc(appt.consultation_notes)}</div>` : ""}
+    <h3>Lab Test Results</h3>
+    <table><thead><tr><th>Test</th><th>Value</th><th>Range</th><th>Date</th><th>Status</th></tr></thead><tbody>${labRows}</tbody></table>
+    <h3>Prescribed Medicine (Rx)</h3>
+    <table><thead><tr><th>#</th><th>Medicine</th><th>Dosage</th><th>Frequency</th><th>Days</th><th>Qty</th></tr></thead><tbody>${medRows}</tbody></table>
+    <div class="sig">
+      <div>Printed: ${new Date().toLocaleDateString()}</div>
+      <div>Doctor Signature: _______________________</div>
+    </div>
+    <script>window.print();<\/script>
+  </body></html>`);
+  win.document.close();
+}
+
+async function openVisitReportDrawer(existing) {
+  if (!existing || !existing.appointment_id) return;
+  const detail = await api(`/api/patients/${encodeURIComponent(existing.patient_id)}`).catch(() => ({
+    testResults: [],
+    medicalReports: [],
+  }));
+  const meds = Array.isArray(existing.medications) ? existing.medications : [];
+
+  const drawerPanel = document.querySelector(".drawer-panel");
+  if (drawerPanel) drawerPanel.classList.add("drawer-wide");
+
+  openDrawer(
+    `Visit Report: ${existing.patient_name || existing.patient_id} (${existing.appointment_id})`,
+    `
+      <div class="drawer-form">
+        <div class="appt-summary-strip">
+          <span><strong>Patient:</strong> ${esc(existing.patient_name || existing.patient_id)} (${esc(existing.patient_id)})</span>
+          <span><strong>Doctor:</strong> ${esc(existing.doctor_name || "—")}</span>
+          <span><strong>Date:</strong> ${esc(existing.appointment_date)} ${esc(existing.appointment_time || "")}</span>
+          <span class="badge badge-Normal">&#10003; Finished</span>
+        </div>
+
+        <div class="appt-section">
+          <div class="appt-section-title">Clinical Summary</div>
+          <div class="form-grid">
+            <div><span class="muted">Chief Complaint:</span> <strong>${esc(existing.chief_complaint || "—")}</strong></div>
+            <div><span class="muted">Vitals:</span> <strong>${esc(existing.vitals || "—")}</strong></div>
+            <div><span class="muted">Diagnosis:</span> <strong>${esc(existing.diagnosis || "—")}</strong></div>
+            <div><span class="muted">Next Follow-up:</span> <strong>${esc(existing.next_appointment_date || "—")}</strong></div>
+          </div>
+          ${existing.consultation_notes ? `<div style="margin-top:8px; font-size:13px"><span class="muted">Consultation Notes:</span> ${esc(existing.consultation_notes)}</div>` : ""}
+        </div>
+
+        <div class="appt-section">
+          <div class="appt-section-title">Prescribed Medicine (${meds.length})</div>
+          ${
+            meds.length
+              ? `<table class="appt-mini-table">
+                  <thead><tr><th>#</th><th>Medicine</th><th>Dosage</th><th>Frequency</th><th>Days</th><th>Qty</th></tr></thead>
+                  <tbody>${meds.map((m, i) => `<tr><td>${i + 1}</td><td><strong>${esc(m.name)}</strong></td><td>${esc(m.dosage || "—")}</td><td>${esc(m.frequency || "—")}</td><td>${esc(m.days ? `${m.days}d` : "—")}</td><td>${esc(m.qty || "—")}</td></tr>`).join("")}</tbody>
+                </table>`
+              : `<div class="muted" style="font-size:12.5px">${esc(existing.prescription || "No medications prescribed for this visit.")}</div>`
+          }
+        </div>
+
+        <details class="appt-section appt-collapsible" open>
+          <summary class="appt-section-title appt-collapse-summary">
+            <span><span class="appt-collapse-caret">&#9656;</span>Lab &amp; Imaging Results</span>
+            <span class="appt-collapse-meta">
+              <span class="badge badge-Low">${(detail.testResults || []).length} Lab</span>
+              <span class="badge badge-info">${(detail.medicalReports || []).length} Scans</span>
+            </span>
+          </summary>
+          ${renderApptLabSummaryHtml(detail, existing.appointment_date, existing.appointment_id)}
+        </details>
+
+        <div class="drawer-footer" style="justify-content:space-between; flex-wrap:wrap; gap:8px">
+          <button type="button" class="btn btn-subtle" onclick="closeDrawer()">Close</button>
+          <div style="display:flex; gap:8px">
+            <button type="button" class="btn btn-outline" onclick="closeDrawer(); navigate('patient-detail',{patientId:'${esc(existing.patient_id)}'})">Open Patient Timeline</button>
+            <button type="button" id="btnPrintVisitReport" class="btn btn-primary">&#128424; Print Visit Report</button>
+          </div>
+        </div>
+      </div>
+    `
+  );
+
+  document.getElementById("btnPrintVisitReport").addEventListener("click", () => {
+    printVisitReport(existing, detail);
+  });
+}
+
+// ============================================================================
+// 2. LAB / TESTING DRAWER (STEP 4: TEST — Blood Tests & Scans / X-Ray)
+// ============================================================================
+async function openAppointmentTestingDrawer(existing) {
+  if (!existing || !existing.appointment_id) return;
+  const selectedPid = existing.patient_id;
+  const detail = await api(`/api/patients/${encodeURIComponent(selectedPid)}`).catch(() => ({
+    testResults: [],
+    medicalReports: [],
+  }));
+  let labOrders = parseInitialTestOrders(existing);
+
+  const drawerPanel = document.querySelector(".drawer-panel");
+  if (drawerPanel) drawerPanel.classList.add("drawer-wide");
+
+  const renderLabChecklist = () => {
+    if (!labOrders.length) {
+      return `<div class="muted" style="font-size:12.5px">No structured tests ordered by doctor yet — record blood tests or scans below.</div>`;
+    }
+    const doneCnt = labOrders.filter((o) => o.status === "Done").length;
+    return `
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px">
+        <span class="appt-order-label" style="margin:0">Doctor's Ordered Tests Checklist</span>
+        <span class="badge ${doneCnt === labOrders.length ? "badge-Normal" : "badge-Low"}">${doneCnt} / ${labOrders.length} Done</span>
+      </div>
+      <div class="test-order-list">
+        ${labOrders
+          .map(
+            (o, idx) => `
+          <label class="test-order-item ${o.status === "Done" ? "is-done" : ""}">
+            <input type="checkbox" class="lab-check-cb" data-idx="${idx}" ${o.status === "Done" ? "checked" : ""} />
+            <span class="test-order-name">${esc(o.name)}</span>
+            <span class="badge ${o.type === "Imaging / Scan" ? "badge-info" : "badge-Low"}">${esc(o.type)}</span>
+            ${o.notes ? `<span class="muted" style="font-size:11.5px">· ${esc(o.notes)}</span>` : ""}
+            <span class="badge ${o.status === "Done" ? "badge-Normal" : "badge-High"}" style="margin-left:auto">${esc(o.status)}</span>
+          </label>`
+          )
+          .join("")}
+      </div>
+    `;
+  };
+
+  openDrawer(
+    `Lab & Testing: ${existing.patient_name || existing.patient_id} (${existing.appointment_id})`,
+    `
+      <form id="apptTestingForm" class="drawer-form">
+        <div class="appt-summary-strip">
+          <span><strong>Patient:</strong> ${esc(existing.patient_name || existing.patient_id)} (${esc(existing.patient_id)})</span>
+          <span><strong>Doctor:</strong> ${esc(existing.doctor_name || "Unassigned")}</span>
+          <span><strong>Date:</strong> ${esc(existing.appointment_date)} ${esc(existing.appointment_time || "")}</span>
+          <span class="badge badge-Low">4. Test</span>
+        </div>
+
+        <div class="appt-order-banner">
+          <div id="labOrderChecklistHost">${renderLabChecklist()}</div>
+          ${existing.diagnosis ? `<div class="muted" style="font-size:12px; margin-top:6px"><strong>Diagnosis:</strong> ${esc(existing.diagnosis)}</div>` : ""}
+        </div>
+
+        <div class="appt-section">
+          <div class="appt-section-title" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px">
+            <span>Record Test Results &amp; Scans</span>
+            <span style="display:inline-flex; gap:6px; flex-wrap:wrap">
+              ${state.caps.canAutoReadResults ? `<button type="button" class="btn btn-primary btn-sm" id="btnTestAutoRead">&#128247; Auto-Read Lab Image</button>` : ""}
+              ${state.caps.canWriteResults ? `<button type="button" class="btn btn-outline btn-sm" id="btnTestAddBlood">+ Add Blood Test</button>` : ""}
+              ${state.caps.canWriteReports ? `<button type="button" class="btn btn-outline btn-sm" id="btnTestUploadScan">+ Upload Scan / X-Ray</button>` : ""}
+            </span>
+          </div>
+          ${renderApptLabSummaryHtml(detail, existing.appointment_date, existing.appointment_id)}
+        </div>
+
+        <div class="appt-section">
+          <div class="appt-section-title">Lab / Testing Summary Notes</div>
+          <div class="form-group">
+            <input name="ordered_tests" class="fluent-input" value="${esc(existing.ordered_tests || "")}" placeholder="Update ordered tests or lab summary notes..." />
+          </div>
+        </div>
+
+        <div class="drawer-footer" style="justify-content:space-between; flex-wrap:wrap; gap:8px">
+          <div style="display:flex; gap:8px; flex-wrap:wrap">
+            <button type="button" class="btn btn-subtle" onclick="closeDrawer()">Cancel</button>
+            <button type="button" id="btnPrintLabOrderInTesting" class="btn btn-outline">&#128424; Print Lab Order</button>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap">
+            ${state.caps.canWriteAppointments ? `<button type="submit" class="btn btn-outline">Save</button>` : ""}
+            ${state.caps.canWriteAppointments && existing.stage !== "Waiting Result" ? `<button type="button" id="btnSendHomeWaitResult" class="btn btn-outline" title="Patient goes home to wait for lab result">&#127968; Send Home (Wait Result)</button>` : ""}
+            ${state.caps.canWriteAppointments ? `<button type="button" id="btnResultToDiscuss" class="btn btn-primary">Result Ready &rarr; Discuss Result</button>` : ""}
+            ${state.caps.canWriteAppointments ? `<button type="button" id="btnCompleteTesting" class="btn btn-outline">Direct &rarr; Give Medicine</button>` : ""}
+          </div>
+        </div>
+      </form>
+    `
+  );
+
+  const bindLabCheckboxes = () => {
+    document.querySelectorAll("#labOrderChecklistHost .lab-check-cb").forEach((cb) => {
+      cb.addEventListener("change", () => {
+        const idx = Number(cb.dataset.idx);
+        if (labOrders[idx]) {
+          labOrders[idx].status = cb.checked ? "Done" : "Pending";
+          document.getElementById("labOrderChecklistHost").innerHTML = renderLabChecklist();
+          bindLabCheckboxes();
+        }
+      });
+    });
+  };
+  bindLabCheckboxes();
+
+  const launchSubTool = (fn) => {
+    state.returnToApptTesting = { ...existing, test_orders: labOrders };
+    fn();
+  };
+  const btnAuto = document.getElementById("btnTestAutoRead");
+  if (btnAuto) btnAuto.addEventListener("click", () => launchSubTool(() => openAutoScanResultDrawer(selectedPid, existing.appointment_id)));
+  const btnBlood = document.getElementById("btnTestAddBlood");
+  if (btnBlood) btnBlood.addEventListener("click", () => launchSubTool(() => openResultModal(null, selectedPid, existing.appointment_id)));
+  const btnScan = document.getElementById("btnTestUploadScan");
+  if (btnScan) btnScan.addEventListener("click", () => launchSubTool(() => openUploadReportModal(selectedPid, existing.appointment_id)));
+
+  const saveTesting = async (targetStage = null) => {
+    const fd = new FormData(document.getElementById("apptTestingForm"));
+    const markAllDone = targetStage === "Discuss Result" || targetStage === "Give Medicine";
+    const finalOrders = markAllDone
+      ? labOrders.map((o) => ({ ...o, status: "Done" }))
+      : labOrders;
+    const nextStage = targetStage || existing.stage || "Test";
+    const payload = {
+      ordered_tests: (fd.get("ordered_tests") || "").trim() || finalOrders.map((o) => o.name).join(", "),
+      test_orders: finalOrders,
+      stage: nextStage,
+    };
+    try {
+      await api(`/api/appointments/${encodeURIComponent(existing.appointment_id)}`, {
+        method: "PUT",
+        body: JSON.stringify(payload),
+      });
+      notify(
+        nextStage === "Waiting Result"
+          ? `${existing.patient_name || existing.patient_id} sent home to wait for test results.`
+          : nextStage === "Discuss Result"
+          ? `Results ready for ${existing.patient_name || existing.patient_id} → sent to Doctor (Discuss Result).`
+          : nextStage === "Give Medicine"
+          ? `Testing completed for ${existing.patient_name || existing.patient_id} → sent to Give Medicine.`
+          : "Testing checklist saved."
+      );
+      closeDrawer();
+      await renderAppointmentsPage();
+    } catch (err) {
+      notify(err.message, "error");
+    }
+  };
+
+  document.getElementById("btnPrintLabOrderInTesting").addEventListener("click", () => {
+    printLabOrderSlip(existing, labOrders, existing.diagnosis || "", existing.consultation_notes || "");
+  });
+  document.getElementById("apptTestingForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    saveTesting(null);
+  });
+  const btnWaitHome = document.getElementById("btnSendHomeWaitResult");
+  if (btnWaitHome) btnWaitHome.addEventListener("click", () => saveTesting("Waiting Result"));
+  const btnToDiscuss = document.getElementById("btnResultToDiscuss");
+  if (btnToDiscuss) btnToDiscuss.addEventListener("click", () => saveTesting("Discuss Result"));
+  const btnComplete = document.getElementById("btnCompleteTesting");
+  if (btnComplete) btnComplete.addEventListener("click", () => saveTesting("Give Medicine"));
+}
+
+// ============================================================================
+// 3. DOCTOR CHECKUP DRAWER: Meet Doctor -> Consultant -> Test -> Give Medicine -> Finish
+// ============================================================================
+async function openDoctorCheckupDrawer(existing) {
+  if (!existing || !existing.appointment_id) {
+    return openRegisterAppointmentDrawer(null);
+  }
+  let currentStage = existing.stage === "Register" ? "Meet Doctor" : (existing.stage || "Meet Doctor");
+  const selectedPid = existing.patient_id;
+  const detail = await api(`/api/patients/${encodeURIComponent(selectedPid)}`).catch(() => ({
+    testResults: [],
+    medicalReports: [],
+  }));
+  const catalog = state.catalog?.length ? state.catalog : await api("/api/catalog").catch(() => []);
+  let testOrders = parseInitialTestOrders(existing);
+
+  const drawerPanel = document.querySelector(".drawer-panel");
+  if (drawerPanel) drawerPanel.classList.add("drawer-wide");
+
+  const hasOrder = (name) => testOrders.some((o) => o.name.toLowerCase() === name.toLowerCase());
+
+  const renderOrderBuilderHtml = () => `
+    <div class="doc-order-group">
+      <div class="doc-order-label">Blood / Lab Tests (Click to check/order)</div>
+      <div class="doc-chip-grid">
+        ${QUICK_BLOOD_TESTS.map(
+          (t) => `<button type="button" class="doc-test-chip ${hasOrder(t) ? "selected" : ""}" data-quick-test="${esc(t)}" data-quick-type="Blood Test">${hasOrder(t) ? "&#10003; " : "+ "}${esc(t)}</button>`
+        ).join("")}
+      </div>
+    </div>
+    <div class="doc-order-group" style="margin-top:8px">
+      <div class="doc-order-label">Imaging &amp; Non-Blood Scans</div>
+      <div class="doc-chip-grid">
+        ${QUICK_IMAGING_TESTS.map(
+          (t) => `<button type="button" class="doc-test-chip scan ${hasOrder(t) ? "selected" : ""}" data-quick-test="${esc(t)}" data-quick-type="Imaging / Scan">${hasOrder(t) ? "&#10003; " : "+ "}${esc(t)}</button>`
+        ).join("")}
+      </div>
+    </div>
+    <div class="doc-custom-order-row" style="margin-top:8px">
+      <select id="docCatalogTestSelect" class="fluent-select" style="flex:1; min-width:160px">
+        <option value="">-- Add specific test from catalog --</option>
+        ${catalog.map((c) => `<option value="${esc(c.test_name)}">${esc(c.test_name)} (${esc(c.category || "Lab")})</option>`).join("")}
+      </select>
+      <input id="docCustomTestInput" class="fluent-input" style="flex:1; min-width:150px" placeholder="Or type custom test..." />
+      <select id="docCustomTestType" class="fluent-select" style="width:140px">
+        <option value="Blood Test">Blood Test</option>
+        <option value="Imaging / Scan">Imaging / Scan</option>
+      </select>
+      <button type="button" id="btnAddDocTestOrder" class="btn btn-outline btn-sm">+ Add</button>
+    </div>
+    <div class="test-order-list" style="margin-top:8px">
+      ${
+        testOrders.length
+          ? testOrders
+              .map(
+                (o, idx) => `
+              <div class="test-order-item ${o.status === "Done" ? "is-done" : ""}">
+                <span class="test-order-name">${esc(o.name)}</span>
+                <span class="badge ${o.type === "Imaging / Scan" ? "badge-info" : "badge-Low"}">${esc(o.type)}</span>
+                <span class="badge ${o.status === "Done" ? "badge-Normal" : "badge-High"}">${esc(o.status)}</span>
+                <input type="text" class="fluent-input doc-order-note-input" data-note-idx="${idx}" value="${esc(o.notes || "")}" placeholder="Optional note (e.g. Fasting)" />
+                <button type="button" class="btn btn-subtle btn-sm doc-order-rm" data-rm-idx="${idx}" title="Remove">&times;</button>
+              </div>`
+              )
+              .join("")
+          : `<div class="muted" style="font-size:12px">No tests ordered yet. Click any test above to add to this patient's test order.</div>`
+      }
+    </div>
+  `;
+
+  const activeWfNames = getActiveWorkflowStages().map((s) => s.stage_name);
+
+  const renderStepperHtml = (stage) => {
+    const curIdx = Math.max(0, activeWfNames.indexOf(stage));
+    return `
+      <div class="appt-stepper" id="apptStepper" style="grid-template-columns:repeat(${Math.max(1, activeWfNames.length)},1fr)">
+        ${activeWfNames.map((s, idx) => {
+          const cls = idx < curIdx ? "done" : idx === curIdx ? "active" : "";
+          return `
+            <button type="button" class="appt-step ${cls}" data-set-stage="${esc(s)}">
+              <span class="appt-step-num">${idx < curIdx ? "&#10003;" : idx + 1}</span>
+              <span class="appt-step-label">${esc(s)}</span>
+            </button>`;
+        }).join("")}
+      </div>
+    `;
+  };
+
+  openDrawer(
+    `Doctor Checkup: ${existing.patient_name || existing.patient_id} (${existing.appointment_id})`,
+    `
+      <form id="apptWorkflowForm" class="drawer-form">
+        <div id="apptStepperHost">${renderStepperHtml(currentStage)}</div>
+        <input type="hidden" name="stage" id="apptStageInput" value="${esc(currentStage)}" />
+        <input type="hidden" name="patient_id" value="${esc(selectedPid)}" />
+
+        <div class="appt-summary-strip">
+          <span><strong>Patient:</strong> ${esc(existing.patient_name || existing.patient_id)} (${esc(existing.patient_id)})</span>
+          <span><strong>Doctor:</strong> ${esc(existing.doctor_name || "Unassigned")}</span>
+          <span><strong>Visit:</strong> ${esc(existing.appointment_date)} ${esc(existing.appointment_time || "")}</span>
+        </div>
+
+        <div class="appt-section">
+          <div class="appt-section-title">2. Meet Doctor &amp; 3. Consultant</div>
+          <div class="form-grid">
+            <div class="form-group">
+              <label>Chief Complaint (CC)</label>
+              <input name="chief_complaint" class="fluent-input" value="${esc(existing.chief_complaint || "")}" placeholder="Patient's main complaint" />
+            </div>
+            <div class="form-group">
+              <label>Vitals (BP / HR / Weight / SaO2)</label>
+              <input name="vitals" class="fluent-input" value="${esc(existing.vitals || "")}" placeholder="e.g. BP 120/80, HR 78, 68kg" />
+            </div>
+            <div class="form-group">
+              <label>Diagnosis</label>
+              <input name="diagnosis" class="fluent-input" value="${esc(existing.diagnosis || "")}" placeholder="Clinical impression / diagnosis" />
+            </div>
+            <div class="form-group">
+              <label>Consultation Notes</label>
+              <input name="consultation_notes" class="fluent-input" value="${esc(existing.consultation_notes || "")}" placeholder="Exam findings & notes" />
+            </div>
+          </div>
+        </div>
+
+        <div class="appt-section">
+          <div class="appt-section-title" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px">
+            <span>4. Doctor Test Order Form &amp; Results (Lab &amp; Imaging)</span>
+            <span style="display:inline-flex; gap:6px; flex-wrap:wrap">
+              ${state.caps.canAutoReadResults ? `<button type="button" class="btn btn-outline btn-sm" id="btnApptAutoRead">&#128247; Auto-Read Lab</button>` : ""}
+              ${state.caps.canWriteResults ? `<button type="button" class="btn btn-outline btn-sm" id="btnApptAddTest">+ Add Test</button>` : ""}
+              ${state.caps.canWriteReports ? `<button type="button" class="btn btn-outline btn-sm" id="btnApptAddScan">+ Upload Scan</button>` : ""}
+            </span>
+          </div>
+          <div id="docOrderBuilderHost">${renderOrderBuilderHtml()}</div>
+          ${renderApptLabSummaryHtml(detail, existing.appointment_date, existing.appointment_id)}
+        </div>
+
+        <div class="appt-section">
+          <div class="appt-section-title">5. Give Medicine (Prescription)</div>
+          <div class="form-group">
+            <label>Prescription / Medication Instructions</label>
+            <textarea name="prescription" rows="2" class="fluent-textarea" placeholder="e.g. 1. Augmentin 625mg 1x2 (7d), 2. Paracetamol 500mg PRN">${esc(existing.prescription || "")}</textarea>
+          </div>
+        </div>
+
+        <div class="appt-section">
+          <div class="appt-section-title">6. Finish (Follow-up)</div>
+          <div class="form-grid">
+            <div class="form-group">
+              <label>Next Appointment Date</label>
+              <input name="next_appointment_date" type="date" class="fluent-input" value="${esc(existing.next_appointment_date || "")}" />
+            </div>
+            <div class="form-group">
+              <label>Follow-up Notes</label>
+              <input name="next_notes" class="fluent-input" value="${esc(existing.next_notes || "")}" placeholder="e.g. Recheck HbA1c in 3 months" />
+            </div>
+          </div>
+          <label class="perm-item" style="margin-top:8px">
+            <input type="checkbox" name="create_followup" />
+            <span>Auto-create next follow-up appointment at <strong>Register</strong> stage</span>
+          </label>
+        </div>
+
+        <div class="drawer-footer" style="justify-content:space-between; flex-wrap:wrap; gap:8px">
+          <button type="button" class="btn btn-subtle" onclick="closeDrawer()">Cancel</button>
+          <div style="display:flex; gap:8px; flex-wrap:wrap">
+            <button type="submit" class="btn btn-outline">Save Checkup</button>
+            ${
+              (state.role === "Doctor" || state.role === "Admin") && (currentStage === "Meet Doctor" || currentStage === "Consultant")
+                ? `<button type="button" id="btnCheckupSkipToMed" class="btn btn-outline">&#128138; No Test &rarr; Give Medicine</button>`
+                : ""
+            }
+            <button type="button" id="btnSaveAndNextStage" class="btn btn-primary">Save &amp; Next Step &rarr;</button>
+          </div>
+        </div>
+      </form>
+    `
+  );
+
+  const bindStepperClicks = () => {
+    document.querySelectorAll("#apptStepper .appt-step").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        currentStage = btn.dataset.setStage;
+        document.getElementById("apptStageInput").value = currentStage;
+        document.getElementById("apptStepperHost").innerHTML = renderStepperHtml(currentStage);
+        bindStepperClicks();
+        syncNextBtn();
+      });
+    });
+  };
+
+  const syncNextBtn = () => {
+    const nextBtn = document.getElementById("btnSaveAndNextStage");
+    if (!nextBtn) return;
+    const idx = activeWfNames.indexOf(currentStage);
+    if (idx >= 0 && idx < activeWfNames.length - 1) {
+      nextBtn.classList.remove("hidden");
+      nextBtn.innerHTML = `Save &rarr; ${esc(activeWfNames[idx + 1])}`;
+    } else {
+      nextBtn.classList.add("hidden");
+    }
+  };
+
+  bindStepperClicks();
+  syncNextBtn();
+
+  const bindOrderBuilder = () => {
+    const host = document.getElementById("docOrderBuilderHost");
+    if (!host) return;
+    host.querySelectorAll("[data-quick-test]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const name = btn.dataset.quickTest;
+        const type = btn.dataset.quickType || "Blood Test";
+        const idx = testOrders.findIndex((o) => o.name.toLowerCase() === name.toLowerCase());
+        if (idx >= 0) testOrders.splice(idx, 1);
+        else testOrders.push({ name, type, status: "Pending", notes: "" });
+        host.innerHTML = renderOrderBuilderHtml();
+        bindOrderBuilder();
+      });
+    });
+    const catSel = document.getElementById("docCatalogTestSelect");
+    if (catSel) {
+      catSel.addEventListener("change", () => {
+        const val = catSel.value.trim();
+        if (!val) return;
+        if (!hasOrder(val)) {
+          testOrders.push({ name: val, type: "Blood Test", status: "Pending", notes: "" });
+        }
+        host.innerHTML = renderOrderBuilderHtml();
+        bindOrderBuilder();
+      });
+    }
+    const addBtn = document.getElementById("btnAddDocTestOrder");
+    if (addBtn) {
+      addBtn.addEventListener("click", () => {
+        const inp = document.getElementById("docCustomTestInput");
+        const typeSel = document.getElementById("docCustomTestType");
+        const name = (inp?.value || "").trim();
+        if (!name) return;
+        if (!hasOrder(name)) {
+          testOrders.push({ name, type: typeSel?.value || "Blood Test", status: "Pending", notes: "" });
+        }
+        host.innerHTML = renderOrderBuilderHtml();
+        bindOrderBuilder();
+      });
+    }
+    host.querySelectorAll(".doc-order-note-input").forEach((inp) => {
+      inp.addEventListener("input", () => {
+        const i = Number(inp.dataset.noteIdx);
+        if (testOrders[i]) testOrders[i].notes = inp.value;
+      });
+    });
+    host.querySelectorAll(".doc-order-rm").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const i = Number(btn.dataset.rmIdx);
+        testOrders.splice(i, 1);
+        host.innerHTML = renderOrderBuilderHtml();
+        bindOrderBuilder();
+      });
+    });
+  };
+  bindOrderBuilder();
+
+  const launchCheckupSub = (fn) => {
+    state.returnToApptCheckup = { ...existing, test_orders: testOrders };
+    fn();
+  };
+  const btnAuto = document.getElementById("btnApptAutoRead");
+  if (btnAuto) btnAuto.addEventListener("click", () => launchCheckupSub(() => openAutoScanResultDrawer(selectedPid, existing.appointment_id)));
+  const btnTest = document.getElementById("btnApptAddTest");
+  if (btnTest) btnTest.addEventListener("click", () => launchCheckupSub(() => openResultModal(null, selectedPid, existing.appointment_id)));
+  const btnScan = document.getElementById("btnApptAddScan");
+  if (btnScan) btnScan.addEventListener("click", () => launchCheckupSub(() => openUploadReportModal(selectedPid, existing.appointment_id)));
+
+  const submitWorkflow = async (advanceToNext = false) => {
+    const form = document.getElementById("apptWorkflowForm");
+    const fd = new FormData(form);
+    const payload = Object.fromEntries(fd.entries());
+    payload.create_followup = fd.get("create_followup") === "on";
+    payload.test_orders = testOrders;
+    payload.ordered_tests = testOrders.map((o) => o.name).join(", ");
+
+    if (advanceToNext) {
+      const idx = activeWfNames.indexOf(currentStage);
+      if (idx >= 0 && idx < activeWfNames.length - 1) {
+        payload.stage = activeWfNames[idx + 1];
+      }
+    }
+
+    try {
+      const res = await api(`/api/appointments/${encodeURIComponent(existing.appointment_id)}`, {
+        method: "PUT",
+        body: JSON.stringify(payload),
+      });
+      notify(
+        res.followup_created
+          ? `Updated (${payload.stage}) & created follow-up ${res.followup_created}.`
+          : `Checkup saved (${payload.stage}).`
+      );
+      closeDrawer();
+      await renderAppointmentsPage();
+    } catch (err) {
+      notify(err.message, "error");
+    }
+  };
+
+  document.getElementById("apptWorkflowForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    submitWorkflow(false);
+  });
+  const skipToMedBtn = document.getElementById("btnCheckupSkipToMed");
+  if (skipToMedBtn) {
+    skipToMedBtn.addEventListener("click", async () => {
+      const fd = new FormData(document.getElementById("apptWorkflowForm"));
+      const payload = Object.fromEntries(fd.entries());
+      payload.stage = "Give Medicine";
+      payload.create_followup = false;
+      try {
+        const updated = await api(`/api/appointments/${encodeURIComponent(existing.appointment_id)}`, {
+          method: "PUT",
+          body: JSON.stringify(payload),
+        });
+        notify(`Consultation saved (no test) → opened Give Medicine.`);
+        await renderAppointmentsPage();
+        openGiveMedicineDrawer(updated);
+      } catch (err) {
+        notify(err.message, "error");
+      }
+    });
+  }
+  document.getElementById("btnSaveAndNextStage").addEventListener("click", () => submitWorkflow(true));
+}
+
+// Backwards-compatible alias
+const openAppointmentDrawer = openDoctorCheckupDrawer;
