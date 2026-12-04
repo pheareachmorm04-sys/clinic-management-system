@@ -6,6 +6,7 @@ from pathlib import Path
 
 from app.database import DB_PATH, init_db, seed_sample_patients_if_empty
 from app.excel_importer import import_excel_file
+from app.r2_storage import restore_db_from_r2_if_missing
 from app.server import run_server
 
 
@@ -19,6 +20,7 @@ def main() -> None:
     parser.add_argument("--import-xlsm", type=str, default="", help="Optional path to .xlsm/.xlsx/.csv file to import on startup")
     args = parser.parse_args()
 
+    restore_db_from_r2_if_missing(DB_PATH)
     init_db(DB_PATH)
     seed_sample_patients_if_empty(DB_PATH)
 

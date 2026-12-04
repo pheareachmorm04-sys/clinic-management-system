@@ -19,6 +19,16 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
 
 from .auth import get_role_capabilities, has_permission
+from .r2_storage import (
+    get_r2_status,
+    is_r2_configured,
+    r2_delete,
+    r2_get_bytes,
+    r2_put_bytes,
+    restore_db_from_r2_if_missing,
+    schedule_db_sync_to_r2,
+    sync_db_to_r2,
+)
 from .security import MIN_PASSWORD_LENGTH, SESSION_TTL_HOURS, hash_password, new_session_token, verify_password
 
 SESSION_COOKIE = "clinic_session"
@@ -223,6 +233,14 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
             self.send_header(k, v)
         self.end_headers()
         self.wfile.write(payload)
+        if (
+            is_r2_configured()
+            and getattr(self, "command", "") in ("POST", "PUT", "DELETE")
+            and 200 <= int(status) < 300
+        ):
+            req_path = urlparse(getattr(self, "path", "")).path
+            if req_path.startswith("/api/") and req_path not in ("/api/login", "/api/logout", "/api/flows/ocr-preview", "/api/backup/r2-sync"):
+                schedule_db_sync_to_r2(self.db_path)
 
     def _send_file(self, path: Path, download_name: Optional[str] = None) -> None:
         if not path.exists() or not path.is_file():
@@ -405,6 +423,10 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
                 if not self._require("backup:write"):
                     return
                 self._handle_backup_restore()
+            elif path == "/api/backup/r2-sync":
+                if not self._require("backup:write"):
+                    return
+                self._handle_r2_sync_now()
             else:
                 self._send_json({"error": "Endpoint not found"}, HTTPStatus.NOT_FOUND)
         except ValueError as exc:
@@ -1501,6 +1523,11 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
             safe_name = f"{uuid.uuid4().hex[:10]}_{re.sub(r'[^A-Za-z0-9._-]', '_', orig_name)}"
             dest = UPLOAD_DIR / safe_name
             dest.write_bytes(file_bytes)
+            if is_r2_configured():
+                try:
+                    r2_put_bytes(f"uploads/{safe_name}", file_bytes, content_type=mime or "application/octet-stream")
+                except Exception:
+                    pass
             file_name = orig_name
             saved_rel = safe_name
             mime_type = mime
@@ -1530,6 +1557,14 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"error": "Attachment not found."}, HTTPStatus.NOT_FOUND)
             return
         file_path = UPLOAD_DIR / row["file_path"]
+        if not file_path.exists() and is_r2_configured():
+            try:
+                r2_data = r2_get_bytes(f"uploads/{row['file_path']}")
+                if r2_data is not None:
+                    file_path.parent.mkdir(parents=True, exist_ok=True)
+                    file_path.write_bytes(r2_data)
+            except Exception:
+                pass
         self._send_file(file_path, download_name=row["file_name"] if download else None)
 
     def _handle_delete_report(self, rid: str) -> None:
@@ -1543,6 +1578,11 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
                 p = UPLOAD_DIR / row["file_path"]
                 if p.exists():
                     p.unlink()
+                if is_r2_configured():
+                    try:
+                        r2_delete(f"uploads/{row['file_path']}")
+                    except Exception:
+                        pass
         self._send_json({"deleted": rid})
 
     # =========================================================================
@@ -2270,6 +2310,11 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
 
         new_name = f"brand_logo_{uuid.uuid4().hex[:8]}{ext}"
         (UPLOAD_DIR / new_name).write_bytes(file_bytes)
+        if is_r2_configured():
+            try:
+                r2_put_bytes(f"uploads/{new_name}", file_bytes, content_type=mimetypes.guess_type(new_name)[0] or "image/png")
+            except Exception:
+                pass
         cur["logo_file"] = new_name
         updated = self._save_branding_dict(cur)
         self._send_json(updated, HTTPStatus.CREATED)
@@ -2280,7 +2325,16 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
         if not logo_file:
             self._send_json({"error": "No custom logo set"}, HTTPStatus.NOT_FOUND)
             return
-        self._send_file(UPLOAD_DIR / logo_file)
+        logo_path = UPLOAD_DIR / logo_file
+        if not logo_path.exists() and is_r2_configured():
+            try:
+                r2_data = r2_get_bytes(f"uploads/{logo_file}")
+                if r2_data is not None:
+                    logo_path.parent.mkdir(parents=True, exist_ok=True)
+                    logo_path.write_bytes(r2_data)
+            except Exception:
+                pass
+        self._send_file(logo_path)
 
     # =========================================================================
     # DATABASE BACKUP & RESTORE (HOT SQLITE SNAPSHOT + UPLOADS ZIP)
@@ -2319,7 +2373,16 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
             "upload_total_bytes": upload_bytes,
             "counts": self._collect_db_counts(),
             "safety_backups": safety_files,
+            "r2": get_r2_status(),
         })
+
+    def _handle_r2_sync_now(self) -> None:
+        if not is_r2_configured():
+            raise ValueError("Cloudflare R2 is not configured. Set R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, and R2_BUCKET_NAME.")
+        res = sync_db_to_r2(self.db_path)
+        if not res.get("synced"):
+            raise ValueError(res.get("error") or "Failed to sync database to Cloudflare R2.")
+        self._send_json(res)
 
     def _snapshot_sqlite_bytes(self) -> bytes:
         """Create a consistent hot backup of SQLite using sqlite3.Connection.backup()."""
@@ -2486,6 +2549,7 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
 
 
 def run_server(host: str = "127.0.0.1", port: int = 8000, db_path: Path = DB_PATH) -> None:
+    restore_db_from_r2_if_missing(db_path)
     init_db(db_path)
     seed_sample_patients_if_empty(db_path)
 

@@ -11,14 +11,43 @@ function formatBytes(bytes) {
 async function renderBackupPage() {
   const info = await api("/api/backup/info");
   const c = info.counts || {};
+  const r2 = info.r2 || {};
   const root = document.getElementById("screenRoot");
 
   root.innerHTML = `
     <div class="kpi-grid">
       ${renderKpiCard("Database Size", formatBytes(info.db_size_bytes), "SQLite clinic.db")}
       ${renderKpiCard("Uploaded Files", info.upload_files_count || 0, formatBytes(info.upload_total_bytes))}
-      ${renderKpiCard("Patients / Visits", `${c.patients || 0} / ${c.appointments || 0}`, `${c.clinical_visits || 0} timeline visits`, "success")}
-      ${renderKpiCard("Lab Results / Scans", `${c.test_results || 0} / ${c.medical_reports || 0}`, `${c.learned_test_aliases || 0} learned OCR keys`)}
+      ${renderKpiCard("Cloudflare R2", r2.configured ? "Connected" : "Local Only", r2.configured ? `Bucket: ${r2.bucket}` : "Set R2_* env vars on Railway", r2.configured ? "success" : "")}
+      ${renderKpiCard("Lab Results / Scans", `${c.test_results || 0} / ${c.medical_reports || 0}`, `${c.patients || 0} patients · ${c.appointments || 0} appts`)}
+    </div>
+
+    <div class="card" style="margin-bottom:16px">
+      <div class="wf-col-head">
+        <span>&#9729; Cloudflare R2 Cloud Sync (10 GB Free Storage)</span>
+        <span class="badge ${r2.configured ? "badge-Normal" : "badge-Low"}">${r2.configured ? `Connected (${esc(r2.bucket)})` : "Not Configured"}</span>
+      </div>
+      ${
+        r2.configured
+          ? `
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px">
+              <div style="font-size:13px">
+                Automatic cloud sync is <strong>active</strong>. Every database change and uploaded X-Ray/Scan is mirrored to Cloudflare R2 and auto-restored on Railway restart.
+                <div class="muted" style="font-size:12px; margin-top:4px">
+                  Last Sync: <strong>${esc(r2.last_sync_at || "Pending first write")}</strong> · Syncs: <strong>${r2.sync_count || 0}</strong>
+                  ${r2.last_error ? ` · <span style="color:#D13438">Error: ${esc(r2.last_error)}</span>` : ""}
+                </div>
+              </div>
+              <button type="button" id="btnR2SyncNow" class="btn btn-primary btn-sm">&#9729; Sync DB to R2 Now</button>
+            </div>
+          `
+          : `
+            <div class="muted" style="font-size:12.5px">
+              To connect Cloudflare R2 (10 GB free) on Railway, add these 4 Variables in Railway → <strong>Variables</strong>:
+              <code>R2_ACCOUNT_ID</code>, <code>R2_ACCESS_KEY_ID</code>, <code>R2_SECRET_ACCESS_KEY</code>, <code>R2_BUCKET_NAME</code>.
+            </div>
+          `
+      }
     </div>
 
     <div class="grid-2">
@@ -107,6 +136,23 @@ async function renderBackupPage() {
       </div>
     </div>
   `;
+
+  const btnR2Sync = document.getElementById("btnR2SyncNow");
+  if (btnR2Sync) {
+    btnR2Sync.addEventListener("click", async () => {
+      btnR2Sync.disabled = true;
+      btnR2Sync.textContent = "Syncing...";
+      try {
+        const res = await api("/api/backup/r2-sync", { method: "POST", body: "{}" });
+        notify(`Synced clinic.db (${formatBytes(res.bytes)}) to Cloudflare R2!`);
+        await renderBackupPage();
+      } catch (err) {
+        notify(err.message, "error");
+        btnR2Sync.disabled = false;
+        btnR2Sync.textContent = "☁ Sync DB to R2 Now";
+      }
+    });
+  }
 
   document.getElementById("restoreBackupForm").addEventListener("submit", async (e) => {
     e.preventDefault();
