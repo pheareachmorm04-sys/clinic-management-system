@@ -38,7 +38,7 @@ async function renderBackupPage() {
                   ${r2.last_error ? ` · <span style="color:#D13438">Error: ${esc(r2.last_error)}</span>` : ""}
                 </div>
               </div>
-              <button type="button" id="btnR2SyncNow" class="btn btn-primary btn-sm">&#9729; Sync DB to R2 Now</button>
+              <button type="button" id="btnR2SyncNow" class="btn btn-primary btn-sm">&#9729; Sync DB + Images to R2 Now</button>
             </div>
           `
           : `
@@ -144,12 +144,12 @@ async function renderBackupPage() {
       btnR2Sync.textContent = "Syncing...";
       try {
         const res = await api("/api/backup/r2-sync", { method: "POST", body: "{}" });
-        notify(`Synced clinic.db (${formatBytes(res.bytes)}) to Cloudflare R2!`);
+        notify(`Synced clinic.db (${formatBytes(res.bytes)}) + ${res.uploads_synced || 0} image/file(s) to Cloudflare R2!`);
         await renderBackupPage();
       } catch (err) {
         notify(err.message, "error");
         btnR2Sync.disabled = false;
-        btnR2Sync.textContent = "☁ Sync DB to R2 Now";
+        btnR2Sync.textContent = "☁ Sync DB + Images to R2 Now";
       }
     });
   }

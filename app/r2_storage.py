@@ -10,6 +10,7 @@ Environment variables:
 
 import hashlib
 import hmac
+import mimetypes
 import os
 import sqlite3
 import tempfile
@@ -207,6 +208,30 @@ def schedule_db_sync_to_r2(db_path: Path, delay_seconds: float = 2.5) -> None:
         _sync_timer = threading.Timer(delay_seconds, sync_db_to_r2, args=(db_path,))
         _sync_timer.daemon = True
         _sync_timer.start()
+
+
+def sync_all_uploads_to_r2(upload_dir: Path) -> Dict[str, Any]:
+    """Upload all local files in upload_dir (scans, X-Rays, PDFs, clinic logo) to R2 under 'uploads/'."""
+    if not is_r2_configured():
+        return {"synced": False, "uploaded": 0, "reason": "R2 not configured"}
+    if not upload_dir.exists():
+        return {"synced": True, "uploaded": 0, "bytes": 0}
+    uploaded = 0
+    total_bytes = 0
+    errors = []
+    for p in upload_dir.rglob("*"):
+        if not p.is_file() or p.name == ".gitkeep":
+            continue
+        rel = p.relative_to(upload_dir).as_posix()
+        mime, _ = mimetypes.guess_type(str(p))
+        try:
+            data = p.read_bytes()
+            r2_put_bytes(f"uploads/{rel}", data, content_type=mime or "application/octet-stream")
+            uploaded += 1
+            total_bytes += len(data)
+        except Exception as exc:
+            errors.append(f"{rel}: {exc}")
+    return {"synced": not errors, "uploaded": uploaded, "bytes": total_bytes, "errors": errors}
 
 
 def restore_db_from_r2_if_missing(db_path: Path) -> bool:

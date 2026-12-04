@@ -27,6 +27,7 @@ from .r2_storage import (
     r2_put_bytes,
     restore_db_from_r2_if_missing,
     schedule_db_sync_to_r2,
+    sync_all_uploads_to_r2,
     sync_db_to_r2,
 )
 from .security import MIN_PASSWORD_LENGTH, SESSION_TTL_HOURS, hash_password, new_session_token, verify_password
@@ -2382,6 +2383,9 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
         res = sync_db_to_r2(self.db_path)
         if not res.get("synced"):
             raise ValueError(res.get("error") or "Failed to sync database to Cloudflare R2.")
+        up_res = sync_all_uploads_to_r2(UPLOAD_DIR)
+        res["uploads_synced"] = up_res.get("uploaded", 0)
+        res["uploads_bytes"] = up_res.get("bytes", 0)
         self._send_json(res)
 
     def _snapshot_sqlite_bytes(self) -> bytes:
@@ -2517,13 +2521,19 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
             # Ensure any new schema migrations are present on restored DB
             init_db(self.db_path)
 
-            # Restore upload files if included in ZIP
+            # Restore upload files if included in ZIP (and mirror to R2 if configured)
             uploads_restored = 0
             for rel, ubytes in upload_entries:
                 target = (UPLOAD_DIR / rel).resolve()
                 if str(target).startswith(str(UPLOAD_DIR.resolve())):
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_bytes(ubytes)
+                    if is_r2_configured():
+                        try:
+                            mime, _ = mimetypes.guess_type(str(target))
+                            r2_put_bytes(f"uploads/{rel}", ubytes, content_type=mime or "application/octet-stream")
+                        except Exception:
+                            pass
                     uploads_restored += 1
         finally:
             if tmp_restore.exists():
