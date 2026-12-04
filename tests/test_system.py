@@ -477,6 +477,42 @@ class TestDoctorResultsSystem(unittest.TestCase):
             self.assertEqual(disp["stage"], "Finish")
             self.assertEqual(disp["medications"][0]["name"], "Paracetamol 500mg")
             self.assertTrue(disp["medications"][0]["dispensed"])
+
+            # Backup & Restore: Admin gets info, downloads .zip backup, restores safely; Doctor gets 403
+            st_bi, bi = req("GET", "/api/backup/info", admin_cookie)
+            self.assertEqual(st_bi, 200)
+            self.assertGreaterEqual(bi["counts"]["patients"], 1)
+
+            with self.assertRaises(urllib.error.HTTPError) as ctx_b403:
+                req("GET", "/api/backup/info", doctor_cookie)
+            self.assertEqual(ctx_b403.exception.code, 403)
+
+            dl_req = urllib.request.Request(f"http://127.0.0.1:{port}/api/backup/download?format=zip", headers={"Cookie": admin_cookie})
+            with urllib.request.urlopen(dl_req) as dl_resp:
+                self.assertEqual(dl_resp.status, 200)
+                zip_bytes = dl_resp.read()
+            import io, zipfile
+            with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+                self.assertIn("clinic.db", zf.namelist())
+                self.assertIn("manifest.json", zf.namelist())
+
+            boundary = "----TestBackupBoundary123"
+            mp_body = (
+                f"--{boundary}\r\n"
+                f'Content-Disposition: form-data; name="file"; filename="test_backup.zip"\r\n'
+                f"Content-Type: application/zip\r\n\r\n"
+            ).encode("utf-8") + zip_bytes + f"\r\n--{boundary}--\r\n".encode("utf-8")
+            rst_req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/backup/restore",
+                data=mp_body,
+                method="POST",
+                headers={"Cookie": admin_cookie, "Content-Type": f"multipart/form-data; boundary={boundary}"},
+            )
+            with urllib.request.urlopen(rst_req) as rst_resp:
+                self.assertEqual(rst_resp.status, 200)
+                rst_data = json.loads(rst_resp.read().decode("utf-8"))
+                self.assertTrue(rst_data["restored"])
+                self.assertTrue(rst_data["safetyBackup"].startswith("pre_restore_"))
         finally:
             httpd.shutdown()
             httpd.server_close()

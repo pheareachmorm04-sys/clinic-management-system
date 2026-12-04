@@ -1,0 +1,152 @@
+// ============================================================================
+// SETTINGS: DATABASE BACKUP & RESTORE
+// ============================================================================
+function formatBytes(bytes) {
+  const b = Number(bytes) || 0;
+  if (b < 1024) return `${b} B`;
+  if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+  return `${(b / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+async function renderBackupPage() {
+  const info = await api("/api/backup/info");
+  const c = info.counts || {};
+  const root = document.getElementById("screenRoot");
+
+  root.innerHTML = `
+    <div class="kpi-grid">
+      ${renderKpiCard("Database Size", formatBytes(info.db_size_bytes), "SQLite clinic.db")}
+      ${renderKpiCard("Uploaded Files", info.upload_files_count || 0, formatBytes(info.upload_total_bytes))}
+      ${renderKpiCard("Patients / Visits", `${c.patients || 0} / ${c.appointments || 0}`, `${c.clinical_visits || 0} timeline visits`, "success")}
+      ${renderKpiCard("Lab Results / Scans", `${c.test_results || 0} / ${c.medical_reports || 0}`, `${c.learned_test_aliases || 0} learned OCR keys`)}
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <div class="wf-col-head">
+          <span>&#128190; Backup Database &amp; Uploads</span>
+          <span class="badge badge-Normal">Safe Hot Backup</span>
+        </div>
+        <p class="muted" style="font-size:13px; margin-bottom:14px">
+          Create a consistent snapshot of your clinic database while the system is running.
+          Use <strong>Full Backup (.zip)</strong> to include all uploaded X-Rays, scans, PDFs, and clinic logo.
+        </p>
+        <div style="display:flex; flex-direction:column; gap:10px">
+          <a href="/api/backup/download?format=zip" class="btn btn-primary" style="text-decoration:none; justify-content:center">
+            &#11015; Download Full Backup (.zip — DB + Uploads)
+          </a>
+          <a href="/api/backup/download?format=db" class="btn btn-outline" style="text-decoration:none; justify-content:center">
+            &#11015; Download Database Only (.db)
+          </a>
+        </div>
+        <div class="muted" style="font-size:11.5px; margin-top:12px">
+          <strong>Database Path:</strong> <code>${esc(info.db_path || "")}</code>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="wf-col-head">
+          <span>&#9888; Restore Database from Backup</span>
+          <span class="badge badge-High">Admin Only</span>
+        </div>
+        <div class="appt-order-banner" style="margin-bottom:12px">
+          <div class="appt-order-label">Safety Protection Enabled</div>
+          <div style="font-size:12.5px">
+            Before restoring, the system validates SQLite integrity and automatically saves a
+            <strong>pre-restore safety backup</strong> of your current database.
+          </div>
+        </div>
+        <form id="restoreBackupForm" class="drawer-form" style="gap:10px">
+          <div class="form-group">
+            <label>Select Backup File (<code>.zip</code> or <code>.db</code>) <span class="req">*</span></label>
+            <input id="restoreFileInput" name="file" type="file" accept=".zip,.db,.sqlite,.sqlite3" class="fluent-input" required />
+          </div>
+          <div style="display:flex; justify-content:flex-end">
+            <button type="submit" id="btnRestoreDb" class="btn btn-danger">&#11014; Restore Database</button>
+          </div>
+        </form>
+        <div id="restoreResultBox" class="hidden" style="margin-top:12px"></div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:16px">
+      <div class="wf-col-head">
+        <span>Database Tables &amp; Automatic Safety Snapshots</span>
+      </div>
+      <div class="grid-2">
+        <div>
+          <div class="doc-order-label">Current Table Record Counts</div>
+          <table class="appt-mini-table">
+            <thead><tr><th>Table</th><th>Records</th></tr></thead>
+            <tbody>
+              <tr><td>Patients</td><td><strong>${c.patients || 0}</strong></td></tr>
+              <tr><td>Appointments</td><td><strong>${c.appointments || 0}</strong></td></tr>
+              <tr><td>Clinical Visits Timeline</td><td><strong>${c.clinical_visits || 0}</strong></td></tr>
+              <tr><td>Blood / Lab Test Results</td><td><strong>${c.test_results || 0}</strong></td></tr>
+              <tr><td>Scans &amp; Medical Reports</td><td><strong>${c.medical_reports || 0}</strong></td></tr>
+              <tr><td>Users / Roles</td><td><strong>${c.users || 0} / ${c.roles || 0}</strong></td></tr>
+              <tr><td>Auto-Learned OCR Test Keys</td><td><strong>${c.learned_test_aliases || 0}</strong></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div>
+          <div class="doc-order-label">Auto Safety Backups (Saved Before Restore)</div>
+          ${
+            (info.safety_backups || []).length
+              ? `<table class="appt-mini-table">
+                  <thead><tr><th>Snapshot</th><th>Size</th><th>Created</th></tr></thead>
+                  <tbody>
+                    ${info.safety_backups
+                      .map((sb) => `<tr><td><code>${esc(sb.name)}</code></td><td>${formatBytes(sb.size_bytes)}</td><td class="muted">${esc(sb.created_at)}</td></tr>`)
+                      .join("")}
+                  </tbody>
+                </table>`
+              : `<div class="muted" style="font-size:12.5px; padding:8px 0">No pre-restore safety snapshots yet. One is automatically created whenever you restore a backup.</div>`
+          }
+        </div>
+      </div>
+    </div>
+  `;
+
+  document.getElementById("restoreBackupForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const fileInput = document.getElementById("restoreFileInput");
+    if (!fileInput.files || !fileInput.files.length) {
+      notify("Please select a .zip or .db backup file.", "error");
+      return;
+    }
+    const fname = fileInput.files[0].name;
+    if (!confirm(`Restore database from "${fname}"?\n\nThis will replace current clinic data (an automatic safety backup will be saved first).`)) {
+      return;
+    }
+    const btn = document.getElementById("btnRestoreDb");
+    btn.disabled = true;
+    btn.textContent = "Restoring...";
+    try {
+      const fd = new FormData();
+      fd.append("file", fileInput.files[0]);
+      const res = await api("/api/backup/restore", { method: "POST", body: fd });
+      notify(`Database restored from ${res.sourceFile}! Safety copy: ${res.safetyBackup}`);
+      const box = document.getElementById("restoreResultBox");
+      if (box) {
+        box.classList.remove("hidden");
+        box.innerHTML = `
+          <div class="appt-summary-strip" style="background:#F1FAF1; border-color:#C8E6C9">
+            <span><strong>&#10003; Restore Successful!</strong></span>
+            <span>Safety copy: <code>${esc(res.safetyBackup)}</code></span>
+            <span>Uploads restored: <strong>${res.uploadsRestored || 0}</strong></span>
+          </div>
+        `;
+      }
+      await loadBranding();
+      await renderBackupPage();
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "⬆ Restore Database";
+      }
+    }
+  });
+}

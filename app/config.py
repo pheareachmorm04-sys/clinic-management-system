@@ -131,6 +131,7 @@ MENU_DEFINITIONS = [
     {"key": "branding", "label": "Settings: Branding"},
     {"key": "api_keys", "label": "Settings: API Keys"},
     {"key": "workflow", "label": "Settings: Workflow"},
+    {"key": "backup", "label": "Settings: Backup & Restore"},
 ]
 
 ALL_PERMISSION_KEYS = [
@@ -146,6 +147,7 @@ ALL_PERMISSION_KEYS = [
     "branding:read", "branding:write", "branding:delete",
     "api_keys:read", "api_keys:write", "api_keys:delete",
     "workflow:read", "workflow:write", "workflow:delete",
+    "backup:read", "backup:write", "backup:delete",
     # Built-in Special Keys
     "visits:read", "visits:write", "visits:delete",
     "import:excel", "ocr:extract", "results:auto_read", "users:manage",
@@ -188,22 +190,22 @@ DEFAULT_ROLE_MENUS = {
     "Admin": {
         "dashboard": True, "patients": True, "appointments": True,
         "results": True, "reports": True, "analytics": True,
-        "users": True, "roles": True, "branding": True, "api_keys": True, "workflow": True,
+        "users": True, "roles": True, "branding": True, "api_keys": True, "workflow": True, "backup": True,
     },
     "Doctor": {
         "dashboard": True, "patients": True, "appointments": True,
         "results": True, "reports": True, "analytics": True,
-        "users": False, "roles": False, "branding": False, "api_keys": False, "workflow": False,
+        "users": False, "roles": False, "branding": False, "api_keys": False, "workflow": False, "backup": False,
     },
     "Nurse": {
         "dashboard": True, "patients": True, "appointments": True,
         "results": True, "reports": True, "analytics": True,
-        "users": False, "roles": False, "branding": False, "api_keys": False, "workflow": False,
+        "users": False, "roles": False, "branding": False, "api_keys": False, "workflow": False, "backup": False,
     },
     "Lab Technician": {
         "dashboard": True, "patients": True, "appointments": True,
         "results": True, "reports": True, "analytics": True,
-        "users": False, "roles": False, "branding": False, "api_keys": False, "workflow": False,
+        "users": False, "roles": False, "branding": False, "api_keys": False, "workflow": False, "backup": False,
     },
 }
 

@@ -23,8 +23,8 @@ def get_role_config(role: str, db_path: Path = DB_PATH) -> Dict[str, Any]:
                     k = m["key"]
                     if k in menus:
                         normalized_menus[k] = bool(menus[k])
-                    elif k in ("users", "roles", "branding", "api_keys", "workflow"):
-                        normalized_menus[k] = legacy_ur or (role == "Admin" and k in ("branding", "api_keys", "workflow"))
+                    elif k in ("users", "roles", "branding", "api_keys", "workflow", "backup"):
+                        normalized_menus[k] = legacy_ur or (role == "Admin" and k in ("branding", "api_keys", "workflow", "backup"))
                     elif k == "appointments":
                         normalized_menus[k] = True
                     else:
@@ -75,6 +75,10 @@ def has_permission(role: str, permission: str, db_path: Path = DB_PATH) -> bool:
         return True
     if permission == "workflow:read" and ({"workflow:write", "users:manage"} & perms):
         return True
+    if permission == "backup:write" and "users:manage" in perms:
+        return True
+    if permission == "backup:read" and ({"backup:write", "users:manage"} & perms):
+        return True
     return False
 
 
@@ -105,4 +109,5 @@ def get_role_capabilities(role: str, db_path: Path = DB_PATH) -> Dict[str, Any]:
         "canWriteBranding": bool({"branding:write", "users:manage"} & perms),
         "canManageApiKeys": bool({"api_keys:write", "users:manage"} & perms),
         "canManageWorkflow": bool({"workflow:read", "workflow:write", "users:manage"} & perms),
+        "canManageBackup": bool({"backup:read", "backup:write", "users:manage"} & perms),
     }

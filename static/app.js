@@ -214,6 +214,7 @@ const SCREEN_TO_PATH = {
   branding: "/settings/branding",
   api_keys: "/settings/api-keys",
   workflow: "/settings/workflow",
+  backup: "/settings/backup",
 };
 
 function parseRouteFromLocation() {
@@ -232,6 +233,7 @@ function parseRouteFromLocation() {
   if (raw === "/settings/branding") return { screen: "branding", patientId: null };
   if (raw === "/settings/api-keys") return { screen: "api_keys", patientId: null };
   if (raw === "/settings/workflow") return { screen: "workflow", patientId: null };
+  if (raw === "/settings/backup") return { screen: "backup", patientId: null };
   return { screen: "dashboard", patientId: null };
 }
 
@@ -307,6 +309,7 @@ async function renderCurrentScreen() {
     branding: ["Clinic Branding", "Customize clinic logo, brand name, subtitle, and primary theme color"],
     api_keys: ["API Keys Setup", "Configure Groq or Gemini AI Vision API keys for automatic lab report reading"],
     workflow: ["Workflow Builder", "Drag-and-drop appointment stages, bind clinic functions, and assign Role & User permissions"],
+    backup: ["Backup & Restore", "Download full database + uploads backups and safely restore from backup files"],
   };
   const [t, sub] = titles[state.screen] || titles.dashboard;
   document.getElementById("pageTitle").textContent = t;
@@ -324,6 +327,7 @@ async function renderCurrentScreen() {
     else if (state.screen === "branding") await renderBrandingPage();
     else if (state.screen === "api_keys") await renderApiKeysPage();
     else if (state.screen === "workflow") await renderWorkflowBuilderPage();
+    else if (state.screen === "backup") await renderBackupPage();
     applyAllTableColumnPrefs();
   } catch (err) {
     notify(err.message, "error");

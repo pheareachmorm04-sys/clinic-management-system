@@ -1,10 +1,14 @@
 """Multi-threaded Python REST API & Static SPA Server (zero external dependencies)."""
 
+import io
 import json
 import mimetypes
 import re
+import sqlite3
+import tempfile
 import time
 import uuid
+import zipfile
 from datetime import date, datetime, timedelta
 from email.parser import BytesParser
 from email.policy import default as email_default_policy
@@ -292,6 +296,14 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
                 self._handle_list_appointments(qs)
             elif path == "/api/workflow/appointments":
                 self._handle_get_appointment_workflow()
+            elif path == "/api/backup/info":
+                if not self._require("backup:read"):
+                    return
+                self._handle_backup_info()
+            elif path == "/api/backup/download":
+                if not self._require("backup:read"):
+                    return
+                self._handle_backup_download(qs)
             elif path == "/api/doctors":
                 with db_session(self.db_path) as conn:
                     rows = [
@@ -389,6 +401,10 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
                 if not self._require("workflow:write"):
                     return
                 self._handle_reset_appointment_workflow()
+            elif path == "/api/backup/restore":
+                if not self._require("backup:write"):
+                    return
+                self._handle_backup_restore()
             else:
                 self._send_json({"error": "Endpoint not found"}, HTTPStatus.NOT_FOUND)
         except ValueError as exc:
@@ -2265,6 +2281,198 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"error": "No custom logo set"}, HTTPStatus.NOT_FOUND)
             return
         self._send_file(UPLOAD_DIR / logo_file)
+
+    # =========================================================================
+    # DATABASE BACKUP & RESTORE (HOT SQLITE SNAPSHOT + UPLOADS ZIP)
+    # =========================================================================
+    def _collect_db_counts(self) -> Dict[str, int]:
+        tables = (
+            "patients", "appointments", "test_results", "medical_reports",
+            "clinical_visits", "users", "roles", "learned_test_aliases",
+        )
+        counts: Dict[str, int] = {}
+        with db_session(self.db_path) as conn:
+            for tbl in tables:
+                try:
+                    counts[tbl] = int(conn.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0])
+                except Exception:
+                    counts[tbl] = 0
+        return counts
+
+    def _handle_backup_info(self) -> None:
+        db_size = self.db_path.stat().st_size if self.db_path.exists() else 0
+        upload_files = [p for p in UPLOAD_DIR.rglob("*") if p.is_file() and p.name != ".gitkeep"] if UPLOAD_DIR.exists() else []
+        upload_bytes = sum(p.stat().st_size for p in upload_files)
+        safety_dir = self.db_path.parent / "backups"
+        safety_files: List[Dict[str, Any]] = []
+        if safety_dir.exists():
+            for p in sorted(safety_dir.glob("*.db"), key=lambda x: x.stat().st_mtime, reverse=True)[:10]:
+                safety_files.append({
+                    "name": p.name,
+                    "size_bytes": p.stat().st_size,
+                    "created_at": datetime.fromtimestamp(p.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
+                })
+        self._send_json({
+            "db_path": str(self.db_path),
+            "db_size_bytes": db_size,
+            "upload_files_count": len(upload_files),
+            "upload_total_bytes": upload_bytes,
+            "counts": self._collect_db_counts(),
+            "safety_backups": safety_files,
+        })
+
+    def _snapshot_sqlite_bytes(self) -> bytes:
+        """Create a consistent hot backup of SQLite using sqlite3.Connection.backup()."""
+        with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as tf:
+            tmp_path = Path(tf.name)
+        try:
+            src = sqlite3.connect(self.db_path)
+            dst = sqlite3.connect(tmp_path)
+            try:
+                src.backup(dst)
+            finally:
+                dst.close()
+                src.close()
+            return tmp_path.read_bytes()
+        finally:
+            if tmp_path.exists():
+                tmp_path.unlink()
+
+    def _handle_backup_download(self, qs: Dict[str, str]) -> None:
+        fmt = (qs.get("format") or "zip").strip().lower()
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        db_bytes = self._snapshot_sqlite_bytes()
+
+        if fmt == "db":
+            fname = f"clinic_backup_{stamp}.db"
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(db_bytes)))
+            self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+            self.end_headers()
+            self.wfile.write(db_bytes)
+            return
+
+        buf = io.BytesIO()
+        manifest = {
+            "app": "ClinicLab",
+            "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "counts": self._collect_db_counts(),
+        }
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("clinic.db", db_bytes)
+            zf.writestr("manifest.json", json.dumps(manifest, indent=2))
+            if UPLOAD_DIR.exists():
+                for p in UPLOAD_DIR.rglob("*"):
+                    if p.is_file() and p.name != ".gitkeep":
+                        rel = p.relative_to(UPLOAD_DIR).as_posix()
+                        zf.write(p, arcname=f"uploads/{rel}")
+
+        zip_bytes = buf.getvalue()
+        fname = f"clinic_backup_{stamp}.zip"
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", "application/zip")
+        self.send_header("Content-Length", str(len(zip_bytes)))
+        self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+        self.end_headers()
+        self.wfile.write(zip_bytes)
+
+    def _handle_backup_restore(self) -> None:
+        ct = self.headers.get("Content-Type", "")
+        length = int(self.headers.get("Content-Length", "0"))
+        if length <= 0:
+            raise ValueError("No backup file uploaded.")
+        if length > 100 * 1024 * 1024:
+            raise ValueError("Backup file exceeds 100 MB limit.")
+        body = self.rfile.read(length)
+        _, files = _parse_multipart(ct, body)
+        if "file" not in files:
+            raise ValueError("Please choose a .zip or .db backup file.")
+
+        orig_name, file_bytes, _ = files["file"]
+        ext = Path(orig_name).suffix.lower()
+        if ext not in (".zip", ".db", ".sqlite", ".sqlite3"):
+            raise ValueError("Backup file must be a .zip full backup or .db SQLite database.")
+
+        db_bytes: Optional[bytes] = None
+        upload_entries: List[Tuple[str, bytes]] = []
+
+        if ext == ".zip":
+            try:
+                with zipfile.ZipFile(io.BytesIO(file_bytes), "r") as zf:
+                    for info in zf.infolist():
+                        if info.is_dir():
+                            continue
+                        norm = info.filename.replace("\\", "/").lstrip("/")
+                        if norm == "clinic.db" or (db_bytes is None and norm.endswith(".db")):
+                            db_bytes = zf.read(info)
+                        elif norm.startswith("uploads/"):
+                            rel = norm[len("uploads/"):]
+                            if rel and ".." not in Path(rel).parts and Path(rel).name != ".gitkeep":
+                                upload_entries.append((rel, zf.read(info)))
+            except zipfile.BadZipFile:
+                raise ValueError("Uploaded file is not a valid ZIP archive.")
+            if not db_bytes:
+                raise ValueError("ZIP backup does not contain clinic.db.")
+        else:
+            db_bytes = file_bytes
+
+        if not db_bytes.startswith(b"SQLite format 3\x00"):
+            raise ValueError("Uploaded database is not a valid SQLite 3 file.")
+
+        with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as tf:
+            tmp_restore = Path(tf.name)
+        try:
+            tmp_restore.write_bytes(db_bytes)
+            # Validate integrity and required clinic tables before touching live DB
+            chk = sqlite3.connect(tmp_restore)
+            try:
+                ic = chk.execute("PRAGMA integrity_check").fetchone()
+                if not ic or str(ic[0]).lower() != "ok":
+                    raise ValueError("Backup database failed SQLite integrity check.")
+                tbls = {r[0] for r in chk.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                if not {"patients", "users"}.issubset(tbls):
+                    raise ValueError("Backup database is missing required clinic tables (patients, users).")
+            finally:
+                chk.close()
+
+            # Automatically save a pre-restore safety snapshot
+            safety_dir = self.db_path.parent / "backups"
+            safety_dir.mkdir(parents=True, exist_ok=True)
+            safety_name = f"pre_restore_{datetime.now().strftime('%Y%m%d_%H%M%S')}.db"
+            (safety_dir / safety_name).write_bytes(self._snapshot_sqlite_bytes())
+
+            # Restore validated DB into live DB using sqlite3 backup API
+            src = sqlite3.connect(tmp_restore)
+            dst = sqlite3.connect(self.db_path)
+            try:
+                src.backup(dst)
+            finally:
+                dst.close()
+                src.close()
+
+            # Ensure any new schema migrations are present on restored DB
+            init_db(self.db_path)
+
+            # Restore upload files if included in ZIP
+            uploads_restored = 0
+            for rel, ubytes in upload_entries:
+                target = (UPLOAD_DIR / rel).resolve()
+                if str(target).startswith(str(UPLOAD_DIR.resolve())):
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(ubytes)
+                    uploads_restored += 1
+        finally:
+            if tmp_restore.exists():
+                tmp_restore.unlink()
+
+        self._send_json({
+            "restored": True,
+            "sourceFile": orig_name,
+            "safetyBackup": safety_name,
+            "uploadsRestored": uploads_restored,
+            "counts": self._collect_db_counts(),
+        })
 
     # =========================================================================
     # STATIC FILES
