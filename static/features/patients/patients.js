@@ -133,10 +133,6 @@ function openPatientDrawer(existing) {
             <label>Weight (kg)</label>
             <input name="weight_kg" type="number" step="0.1" class="fluent-input" value="${esc(p.weight_kg ?? "")}" />
           </div>
-          <div class="form-group">
-            <label>Temperature (&deg;C)</label>
-            <input name="temperature_c" type="number" step="0.1" class="fluent-input" value="${esc(p.temperature_c ?? "")}" placeholder="e.g. 36.8" />
-          </div>
         </div>
         <div class="form-group">
           <label>Chronic Condition</label>

@@ -1044,6 +1044,22 @@ tbody tr:hover td.col-gear-td { background: var(--blue-tint); }
 }
 .med-rx-table tr.med-dispensed-row { background: #F1FAF1; }
 
+/* Structured 6-Field Vitals Grid */
+.vitals-grid {
+  display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px 12px; align-items: end;
+}
+.drawer-wide .vitals-grid {
+  grid-template-columns: repeat(3, 1fr);
+}
+.vitals-grid .form-group label {
+  font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.vital-unit { font-weight: 400; color: var(--text-secondary); font-size: 11px; }
+.drawer-footer .btn { white-space: nowrap; }
+@media (max-width: 768px) {
+  .vitals-grid, .drawer-wide .vitals-grid { grid-template-columns: repeat(2, 1fr); }
+}
+
 /* Collapsible Read-Only Section inside Appointment Drawers */
 .appt-collapsible > summary { list-style: none; cursor: pointer; user-select: none; }
 .appt-collapsible > summary::-webkit-details-marker { display: none; }

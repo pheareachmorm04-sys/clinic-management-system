@@ -46,6 +46,37 @@ const MED_FREQUENCIES = [
   "PRN (When needed)",
 ];
 
+function renderVitalsFieldsHtml(existing) {
+  return `
+    <div class="vitals-grid">
+      <div class="form-group">
+        <label>Blood Pressure <span class="vital-unit">(mmHg)</span></label>
+        <input name="bp" class="fluent-input" value="${esc(existing?.bp || "")}" placeholder="120/80" />
+      </div>
+      <div class="form-group">
+        <label>Heart Rate <span class="vital-unit">(bpm)</span></label>
+        <input name="heart_rate" type="number" step="1" class="fluent-input" value="${esc(existing?.heart_rate ?? "")}" placeholder="78" />
+      </div>
+      <div class="form-group">
+        <label>Weight <span class="vital-unit">(kg)</span></label>
+        <input name="weight_kg" type="number" step="0.1" class="fluent-input" value="${esc(existing?.weight_kg ?? "")}" placeholder="68" />
+      </div>
+      <div class="form-group">
+        <label>Oxygen Saturation <span class="vital-unit">(SpO2 %)</span></label>
+        <input name="sao2" type="number" step="0.1" class="fluent-input" value="${esc(existing?.sao2 ?? "")}" placeholder="98" />
+      </div>
+      <div class="form-group">
+        <label>Temperature <span class="vital-unit">(&deg;C)</span></label>
+        <input name="temperature_c" type="number" step="0.1" class="fluent-input" value="${esc(existing?.temperature_c ?? "")}" placeholder="36.8" />
+      </div>
+      <div class="form-group">
+        <label>Blood Glucose <span class="vital-unit">(mg/dL)</span></label>
+        <input name="blood_glucose" type="number" step="0.1" class="fluent-input" value="${esc(existing?.blood_glucose ?? "")}" placeholder="95" />
+      </div>
+    </div>
+  `;
+}
+
 function parseInitialTestOrders(existing) {
   if (Array.isArray(existing?.test_orders) && existing.test_orders.length) {
     return existing.test_orders.map((o) => ({
@@ -289,10 +320,6 @@ async function openRegisterAppointmentDrawer(existing, preselectedPatientId = ""
                        <label>Weight (kg)</label>
                        <input name="np_weight_kg" type="number" step="0.1" class="fluent-input" placeholder="e.g. 62" />
                      </div>
-                     <div class="form-group">
-                       <label>Temperature (&deg;C)</label>
-                       <input name="np_temperature_c" type="number" step="0.1" class="fluent-input" placeholder="e.g. 36.8" />
-                     </div>
                    </div>
                    <div class="form-group" style="margin-top:8px">
                      <label>Chronic Condition</label>
@@ -315,14 +342,14 @@ async function openRegisterAppointmentDrawer(existing, preselectedPatientId = ""
 
         <div class="appt-section">
           <div class="appt-section-title">2. Point to Doctor Checkup</div>
-          <div class="form-grid">
-            <div class="form-group">
-              <label>Assign Doctor <span class="req">*</span></label>
-              <select name="doctor_name" id="regDoctorInput" class="fluent-select" required>
-                <option value="">-- Select Doctor --</option>
-                ${doctorOptions.map((name) => `<option value="${esc(name)}" ${name === defaultDoc ? "selected" : ""}>${esc(name)}</option>`).join("")}
-              </select>
-            </div>
+          <div class="form-group">
+            <label>Assign Doctor <span class="req">*</span></label>
+            <select name="doctor_name" id="regDoctorInput" class="fluent-select" required>
+              <option value="">-- Select Doctor --</option>
+              ${doctorOptions.map((name) => `<option value="${esc(name)}" ${name === defaultDoc ? "selected" : ""}>${esc(name)}</option>`).join("")}
+            </select>
+          </div>
+          <div class="form-grid" style="margin-top:8px">
             <div class="form-group">
               <label>Appointment Date <span class="req">*</span></label>
               <input name="appointment_date" type="date" class="fluent-input" required
@@ -333,22 +360,20 @@ async function openRegisterAppointmentDrawer(existing, preselectedPatientId = ""
               <input name="appointment_time" type="time" class="fluent-input"
                      value="${esc(existing?.appointment_time || new Date().toTimeString().slice(0, 5))}" />
             </div>
-            <div class="form-group">
-              <label>Initial Vitals (Optional)</label>
-              <input name="vitals" class="fluent-input" value="${esc(existing?.vitals || "")}" placeholder="e.g. BP 120/80, 36.8°C, 65kg" />
-            </div>
           </div>
           <div class="form-group" style="margin-top:8px">
             <label>Chief Complaint / Reason for Visit</label>
             <input name="chief_complaint" class="fluent-input" value="${esc(existing?.chief_complaint || "")}" placeholder="e.g. Fever, cough, routine checkup..." />
           </div>
+          <div class="doc-order-label" style="margin-top:12px">Initial Vitals (Optional)</div>
+          ${renderVitalsFieldsHtml(existing)}
         </div>
 
         <div class="drawer-footer" style="justify-content:space-between">
           <button type="button" class="btn btn-subtle" onclick="closeDrawer()">Cancel</button>
           <div style="display:flex; gap:8px">
-            <button type="submit" class="btn btn-outline">${isEdit ? "Save Changes" : "Save as Register"}</button>
-            <button type="button" id="btnPointToDoctor" class="btn btn-primary">Point to Doctor Checkup &rarr;</button>
+            <button type="submit" id="btnSaveRegister" class="btn ${isEdit ? "btn-outline" : "btn-primary hidden"}">${isEdit ? "Save Changes" : "Save Register &amp; Point to Doctor &rarr;"}</button>
+            <button type="button" id="btnPointToDoctor" class="btn btn-primary">Point to Doctor &rarr;</button>
           </div>
         </div>
       </form>
@@ -358,6 +383,14 @@ async function openRegisterAppointmentDrawer(existing, preselectedPatientId = ""
   let patientMode = "existing";
   const toggleWrap = document.getElementById("patientModeToggle");
   const drawerPanel = document.querySelector(".drawer-panel");
+  const syncModeButtons = () => {
+    if (isEdit) return;
+    const saveRegBtn = document.getElementById("btnSaveRegister");
+    const pointDocBtn = document.getElementById("btnPointToDoctor");
+    if (saveRegBtn) saveRegBtn.classList.toggle("hidden", patientMode !== "new");
+    if (pointDocBtn) pointDocBtn.classList.toggle("hidden", patientMode === "new");
+  };
+  syncModeButtons();
   if (toggleWrap) {
     toggleWrap.querySelectorAll(".seg-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -366,6 +399,7 @@ async function openRegisterAppointmentDrawer(existing, preselectedPatientId = ""
         document.getElementById("existingPatientBlock").classList.toggle("hidden", patientMode === "new");
         document.getElementById("newPatientBlock").classList.toggle("hidden", patientMode !== "new");
         if (drawerPanel) drawerPanel.classList.toggle("drawer-wide", patientMode === "new");
+        syncModeButtons();
       });
     });
   }
@@ -384,7 +418,12 @@ async function openRegisterAppointmentDrawer(existing, preselectedPatientId = ""
       appointment_date: fd.get("appointment_date"),
       appointment_time: fd.get("appointment_time"),
       chief_complaint: fd.get("chief_complaint"),
-      vitals: fd.get("vitals"),
+      bp: (fd.get("bp") || "").trim(),
+      heart_rate: fd.get("heart_rate") ? Number(fd.get("heart_rate")) : null,
+      weight_kg: fd.get("weight_kg") ? Number(fd.get("weight_kg")) : null,
+      sao2: fd.get("sao2") ? Number(fd.get("sao2")) : null,
+      temperature_c: fd.get("temperature_c") ? Number(fd.get("temperature_c")) : null,
+      blood_glucose: fd.get("blood_glucose") ? Number(fd.get("blood_glucose")) : null,
       stage: sendToDoctor ? "Meet Doctor" : (existing?.stage || "Register"),
     };
 
@@ -447,7 +486,7 @@ async function openRegisterAppointmentDrawer(existing, preselectedPatientId = ""
 
   document.getElementById("receptionistApptForm").addEventListener("submit", (e) => {
     e.preventDefault();
-    submitRegistration(false);
+    submitRegistration(!isEdit && patientMode === "new");
   });
   document.getElementById("btnPointToDoctor").addEventListener("click", () => submitRegistration(true));
 }
@@ -549,14 +588,86 @@ function resumeAppointmentDrawerIfPending() {
 // ============================================================================
 // 2A. DOCTOR TEST ORDER FORM (Check & Send Patient Tests to Lab)
 // ============================================================================
+// ============================================================================
+// SHARED BRANDED PRINT TEMPLATE (LOGO, NO about:blank, DATE FOOTER, NAME UNDER ID)
+// ============================================================================
+function buildBrandedPrintHtml(appt, { badgeHtml = "", bodyHtml = "" } = {}) {
+  const b = state.branding || {};
+  const clinicTitle = b.brand_name || document.getElementById("sidebarBrandTitle")?.textContent?.trim() || "ClinicLab";
+  const clinicSub = b.brand_subtitle || document.getElementById("sidebarBrandSub")?.textContent?.trim() || "";
+  const primaryColor = b.primary_color || "#0078D4";
+  const logoText = b.logo_text || "+";
+  let logoSrc = b.logo_url || "";
+  if (logoSrc && !/^https?:\/\//i.test(logoSrc) && !logoSrc.startsWith("data:")) {
+    logoSrc = `${window.location.origin}${logoSrc.startsWith("/") ? "" : "/"}${logoSrc}`;
+  }
+  const logoHtml = logoSrc
+    ? `<div class="hdr-logo-slot"><img src="${esc(logoSrc)}" alt="${esc(clinicTitle)}" class="hdr-logo-img" /></div>`
+    : `<div class="hdr-logo-slot hdr-logo-fallback" style="background:${esc(primaryColor)}">${esc(logoText)}</div>`;
+
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  const printDateStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
+
+  return `<!DOCTYPE html><html><head><meta charset="utf-8" /><title>${esc(clinicTitle)}</title>
+    <style>
+      @page { size: A4; margin: 0; }
+      * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+      body { font-family: "Segoe UI", Arial, sans-serif; margin: 0; color: #1F2937; background: #fff; }
+      .print-page { padding: 14mm 16mm 22mm; min-height: 297mm; }
+      .hdr { display: flex; justify-content: space-between; align-items: center; gap: 16px; border-bottom: 2px solid ${esc(primaryColor)}; padding-bottom: 12px; margin-bottom: 16px; }
+      .hdr-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
+      .hdr-logo-slot { width: 52px; height: 52px; border-radius: 10px; overflow: hidden; display: flex; align-items: center; justify-content: center; flex-shrink: 0; border: 1px solid #E5E7EB; background: #fff; }
+      .hdr-logo-img { width: 100%; height: 100%; object-fit: contain; display: block; }
+      .hdr-logo-fallback { color: #fff; font-weight: 700; font-size: 20px; border: none; }
+      .hdr-brand h2 { margin: 0 0 2px; color: ${esc(primaryColor)}; font-size: 20px; line-height: 1.2; }
+      .hdr-sub { font-size: 12px; color: #64748B; }
+      .hdr-right { text-align: right; font-size: 12px; line-height: 1.45; flex-shrink: 0; }
+      .hdr-id { font-size: 13px; font-weight: 700; color: #111827; }
+      .hdr-patient { font-size: 13px; font-weight: 600; color: #1F2937; }
+      .hdr-date { font-size: 11.5px; color: #64748B; }
+      .badge { display: inline-block; padding: 2px 9px; border-radius: 12px; background: #EFF6FC; border: 1px solid #C7E0F4; color: ${esc(primaryColor)}; font-size: 11px; font-weight: 700; margin-bottom: 4px; }
+      h3 { margin: 16px 0 6px; font-size: 13.5px; color: ${esc(primaryColor)}; text-transform: uppercase; letter-spacing: 0.02em; }
+      .meta { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 18px; padding: 10px 12px; background: #F8FAFC; border: 1px solid #DDE6EF; border-radius: 6px; font-size: 12.5px; }
+      table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 12.5px; }
+      th, td { border: 1px solid #D1D5DB; padding: 6px 8px; text-align: left; }
+      th { background: #F3F6FA; color: #1F2937; }
+      .notes-box { margin-top: 12px; padding: 8px 10px; background: #FFFBEB; border: 1px solid #FDE68A; border-radius: 5px; font-size: 12.5px; }
+      .sig { margin-top: 40px; display: flex; justify-content: space-between; align-items: flex-end; font-size: 13px; }
+      .print-footer { position: fixed; bottom: 8mm; left: 16mm; right: 16mm; display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: #64748B; border-top: 1px solid #E5E7EB; padding-top: 6px; }
+    </style></head><body>
+    <div class="print-page">
+      <div class="hdr">
+        <div class="hdr-left">
+          ${logoHtml}
+          <div class="hdr-brand">
+            <h2>${esc(clinicTitle)}</h2>
+            ${clinicSub ? `<div class="hdr-sub">${esc(clinicSub)}</div>` : ""}
+          </div>
+        </div>
+        <div class="hdr-right">
+          ${badgeHtml}
+          <div class="hdr-id">${esc(appt.appointment_id || "")}</div>
+          <div class="hdr-patient">${esc(appt.patient_name || appt.patient_id || "")}</div>
+          <div class="hdr-date">Date: ${esc(appt.appointment_date || "")} ${esc(appt.appointment_time || "")}</div>
+        </div>
+      </div>
+      ${bodyHtml}
+    </div>
+    <div class="print-footer">
+      <div>${esc(printDateStr)}</div>
+      <div>${esc(clinicTitle)}</div>
+    </div>
+    <script>window.onload = function () { setTimeout(function () { window.print(); }, 150); };<\/script>
+  </body></html>`;
+}
+
 function printLabOrderSlip(appt, orders, diagnosis, notes) {
   const win = window.open("", "_blank", "width=760,height=640");
   if (!win) {
     notify("Popup blocked — please allow popups to print lab order.", "error");
     return;
   }
-  const clinicTitle = document.getElementById("sidebarBrandTitle")?.textContent?.trim() || "ClinicLab";
-  const clinicSub = document.getElementById("sidebarBrandSub")?.textContent?.trim() || "Laboratory & Imaging Request";
   const rows = (orders || [])
     .map(
       (o, i) => `
@@ -569,37 +680,14 @@ function printLabOrderSlip(appt, orders, diagnosis, notes) {
       </tr>`
     )
     .join("");
-  win.document.write(`<!DOCTYPE html><html><head><title>Lab Test Order - ${esc(appt.patient_name || appt.patient_id)}</title>
-    <style>
-      body { font-family: "Segoe UI", Arial, sans-serif; padding: 28px; color: #222; }
-      .hdr { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0078D4; padding-bottom: 10px; margin-bottom: 14px; }
-      h2 { margin: 0 0 2px; color: #005A9E; font-size: 20px; }
-      .sub { font-size: 12px; color: #555; }
-      .badge { display: inline-block; padding: 3px 9px; border-radius: 12px; background: #EFF6FC; border: 1px solid #C7E0F4; color: #005A9E; font-size: 12px; font-weight: 700; }
-      .meta { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 18px; margin: 12px 0; padding: 10px 12px; background: #F8FAFC; border: 1px solid #DDE6EF; border-radius: 6px; font-size: 13px; }
-      table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 13px; }
-      th, td { border: 1px solid #D1D5DB; padding: 8px 9px; text-align: left; }
-      th { background: #F3F6FA; color: #333; }
-      .notes-box { margin-top: 12px; padding: 8px 10px; background: #FFFBEB; border: 1px solid #FDE68A; border-radius: 5px; font-size: 12.5px; }
-      .sig { margin-top: 44px; display: flex; justify-content: space-between; font-size: 13px; }
-      @media print { body { padding: 12px; } }
-    </style></head><body>
-    <div class="hdr">
-      <div>
-        <h2>${esc(clinicTitle)} — Lab &amp; Imaging Test Request</h2>
-        <div class="sub">${esc(clinicSub)}</div>
-      </div>
-      <div style="text-align:right">
-        <div class="badge">GIVE TO LAB</div>
-        <div class="sub" style="margin-top:4px">${esc(appt.appointment_id)} · ${esc(appt.appointment_date)} ${esc(appt.appointment_time || "")}</div>
-      </div>
-    </div>
+  const bodyHtml = `
     <div class="meta">
       <div><strong>Patient:</strong> ${esc(appt.patient_name || appt.patient_id)} (${esc(appt.patient_id)})</div>
       <div><strong>Ordering Doctor:</strong> ${esc(appt.doctor_name || "—")}</div>
       <div><strong>Phone:</strong> ${esc(appt.phone || "—")}</div>
       <div><strong>Diagnosis:</strong> ${esc(diagnosis || appt.diagnosis || "—")}</div>
     </div>
+    <h3>Lab &amp; Imaging Test Request</h3>
     <table>
       <thead>
         <tr>
@@ -616,9 +704,8 @@ function printLabOrderSlip(appt, orders, diagnosis, notes) {
     <div class="sig">
       <div>Lab Received By / Time: _______________________</div>
       <div>Doctor Signature: _______________________</div>
-    </div>
-    <script>window.print();<\/script>
-  </body></html>`);
+    </div>`;
+  win.document.write(buildBrandedPrintHtml(appt, { badgeHtml: `<div class="badge">GIVE TO LAB</div>`, bodyHtml }));
   win.document.close();
 }
 
@@ -888,23 +975,14 @@ function printPrescriptionSlip(appt, meds, diagnosis) {
       </tr>`
     )
     .join("");
-  win.document.write(`<!DOCTYPE html><html><head><title>Prescription - ${esc(appt.patient_name || appt.patient_id)}</title>
-    <style>
-      body { font-family: "Segoe UI", Arial, sans-serif; padding: 28px; color: #222; }
-      h2 { margin: 0 0 4px; color: #005A9E; }
-      .meta { display: flex; flex-wrap: wrap; gap: 18px; margin: 14px 0; padding: 10px 12px; background: #F3F8FC; border: 1px solid #C7E0F4; border-radius: 6px; font-size: 13px; }
-      table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 13px; }
-      th, td { border: 1px solid #DDD; padding: 7px 9px; text-align: left; }
-      th { background: #F4F4F4; }
-      .sig { margin-top: 42px; display: flex; justify-content: space-between; font-size: 13px; }
-    </style></head><body>
-    <h2>Medical Prescription (Rx)</h2>
-    <div style="font-size:12px;color:#666">Appointment: ${esc(appt.appointment_id)} · Date: ${esc(appt.appointment_date)}</div>
+  const bodyHtml = `
     <div class="meta">
       <div><strong>Patient:</strong> ${esc(appt.patient_name || appt.patient_id)} (${esc(appt.patient_id)})</div>
       <div><strong>Doctor:</strong> ${esc(appt.doctor_name || "—")}</div>
       <div><strong>Diagnosis:</strong> ${esc(diagnosis || appt.diagnosis || "—")}</div>
+      <div><strong>Next Follow-up:</strong> ${esc(appt.next_appointment_date || "As needed")}</div>
     </div>
+    <h3>Medical Prescription (Rx)</h3>
     <table>
       <thead><tr><th>#</th><th>Medicine</th><th>Dosage</th><th>Frequency</th><th>Duration</th><th>Qty</th></tr></thead>
       <tbody>${rows || `<tr><td colspan="6">No medicines listed.</td></tr>`}</tbody>
@@ -912,9 +990,8 @@ function printPrescriptionSlip(appt, meds, diagnosis) {
     <div class="sig">
       <div>Next Visit: <strong>${esc(appt.next_appointment_date || "As needed")}</strong></div>
       <div>Doctor Signature: _______________________</div>
-    </div>
-    <script>window.print();<\/script>
-  </body></html>`);
+    </div>`;
+  win.document.write(buildBrandedPrintHtml(appt, { badgeHtml: `<div class="badge">PRESCRIPTION (RX)</div>`, bodyHtml }));
   win.document.close();
 }
 
@@ -1383,8 +1460,6 @@ function printVisitReport(appt, detail) {
     notify("Popup blocked — please allow popups to print visit report.", "error");
     return;
   }
-  const clinicTitle = document.getElementById("sidebarBrandTitle")?.textContent?.trim() || "ClinicLab";
-  const clinicSub = document.getElementById("sidebarBrandSub")?.textContent?.trim() || "Clinical Visit Report";
   const meds = Array.isArray(appt.medications) ? appt.medications : [];
   const displayResults = (detail?.testResults || []).filter((r) => appt.appointment_id && r.appointment_id === appt.appointment_id);
 
@@ -1413,22 +1488,7 @@ function printVisitReport(appt, detail) {
         .join("")
     : `<tr><td colspan="5">No lab test results for this visit.</td></tr>`;
 
-  win.document.write(`<!DOCTYPE html><html><head><title>Visit Report - ${esc(appt.patient_name || appt.patient_id)}</title>
-    <style>
-      body { font-family: "Segoe UI", Arial, sans-serif; padding: 26px; color: #222; }
-      .hdr { display: flex; justify-content: space-between; border-bottom: 2px solid #0078D4; padding-bottom: 10px; margin-bottom: 14px; }
-      h2 { margin: 0 0 2px; color: #005A9E; }
-      h3 { margin: 16px 0 6px; font-size: 14px; color: #005A9E; text-transform: uppercase; }
-      .meta { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 18px; padding: 10px 12px; background: #F8FAFC; border: 1px solid #DDE6EF; border-radius: 6px; font-size: 13px; }
-      table { width: 100%; border-collapse: collapse; margin-top: 6px; font-size: 12.5px; }
-      th, td { border: 1px solid #D1D5DB; padding: 6px 8px; text-align: left; }
-      th { background: #F3F6FA; }
-      .sig { margin-top: 40px; display: flex; justify-content: space-between; font-size: 13px; }
-    </style></head><body>
-    <div class="hdr">
-      <div><h2>${esc(clinicTitle)} — Clinical Visit Report</h2><div style="font-size:12px;color:#555">${esc(clinicSub)}</div></div>
-      <div style="text-align:right;font-size:12px"><strong>${esc(appt.appointment_id)}</strong><br/>Date: ${esc(appt.appointment_date)} ${esc(appt.appointment_time || "")}</div>
-    </div>
+  const bodyHtml = `
     <div class="meta">
       <div><strong>Patient:</strong> ${esc(appt.patient_name || appt.patient_id)} (${esc(appt.patient_id)})</div>
       <div><strong>Doctor:</strong> ${esc(appt.doctor_name || "—")}</div>
@@ -1443,11 +1503,11 @@ function printVisitReport(appt, detail) {
     <h3>Prescribed Medicine (Rx)</h3>
     <table><thead><tr><th>#</th><th>Medicine</th><th>Dosage</th><th>Frequency</th><th>Days</th><th>Qty</th></tr></thead><tbody>${medRows}</tbody></table>
     <div class="sig">
-      <div>Printed: ${new Date().toLocaleDateString()}</div>
+      <div></div>
       <div>Doctor Signature: _______________________</div>
-    </div>
-    <script>window.print();<\/script>
-  </body></html>`);
+    </div>`;
+
+  win.document.write(buildBrandedPrintHtml(appt, { bodyHtml }));
   win.document.close();
 }
 
@@ -1803,18 +1863,16 @@ async function openDoctorCheckupDrawer(existing) {
               <input name="chief_complaint" class="fluent-input" value="${esc(existing.chief_complaint || "")}" placeholder="Patient's main complaint" />
             </div>
             <div class="form-group">
-              <label>Vitals (BP / HR / Weight / SaO2)</label>
-              <input name="vitals" class="fluent-input" value="${esc(existing.vitals || "")}" placeholder="e.g. BP 120/80, HR 78, 68kg" />
-            </div>
-            <div class="form-group">
               <label>Diagnosis</label>
               <input name="diagnosis" class="fluent-input" value="${esc(existing.diagnosis || "")}" placeholder="Clinical impression / diagnosis" />
             </div>
-            <div class="form-group">
+            <div class="form-group full">
               <label>Consultation Notes</label>
               <input name="consultation_notes" class="fluent-input" value="${esc(existing.consultation_notes || "")}" placeholder="Exam findings & notes" />
             </div>
           </div>
+          <div class="doc-order-label" style="margin-top:10px">Patient Vitals</div>
+          ${renderVitalsFieldsHtml(existing)}
         </div>
 
         <div class="appt-section">

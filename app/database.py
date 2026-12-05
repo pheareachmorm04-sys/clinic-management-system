@@ -170,6 +170,8 @@ def init_db(db_path: Path = DB_PATH) -> None:
                 blood_pressure TEXT,
                 heart_rate REAL,
                 sao2 REAL,
+                temperature_c REAL,
+                blood_glucose REAL,
                 diagnosis TEXT,
                 management_plan TEXT,
                 FOREIGN KEY (patient_id) REFERENCES patients(patient_id) ON DELETE CASCADE
@@ -185,6 +187,12 @@ def init_db(db_path: Path = DB_PATH) -> None:
                 stage TEXT NOT NULL DEFAULT 'Register',
                 chief_complaint TEXT DEFAULT '',
                 vitals TEXT DEFAULT '',
+                bp TEXT DEFAULT '',
+                heart_rate REAL,
+                weight_kg REAL,
+                sao2 REAL,
+                temperature_c REAL,
+                blood_glucose REAL,
                 consultation_notes TEXT DEFAULT '',
                 diagnosis TEXT DEFAULT '',
                 ordered_tests TEXT DEFAULT '',
@@ -304,12 +312,27 @@ def init_db(db_path: Path = DB_PATH) -> None:
             conn.execute("ALTER TABLE patients ADD COLUMN chronic_condition TEXT")
         conn.execute("UPDATE patients SET patient_type = 'Home' WHERE patient_type IS NULL OR patient_type = ''")
 
-        # Ensure appointments.test_orders_json and medications_json columns exist on upgraded databases
+        # Ensure appointments structured vitals and JSON columns exist on upgraded databases
         a_cols = {r["name"] for r in conn.execute("PRAGMA table_info(appointments)").fetchall()}
         if "test_orders_json" not in a_cols:
             conn.execute("ALTER TABLE appointments ADD COLUMN test_orders_json TEXT DEFAULT '[]'")
         if "medications_json" not in a_cols:
             conn.execute("ALTER TABLE appointments ADD COLUMN medications_json TEXT DEFAULT '[]'")
+        for col_name, col_def in (
+            ("bp", "TEXT DEFAULT ''"),
+            ("heart_rate", "REAL"),
+            ("weight_kg", "REAL"),
+            ("sao2", "REAL"),
+            ("temperature_c", "REAL"),
+            ("blood_glucose", "REAL"),
+        ):
+            if col_name not in a_cols:
+                conn.execute(f"ALTER TABLE appointments ADD COLUMN {col_name} {col_def}")
+
+        cv_cols = {r["name"] for r in conn.execute("PRAGMA table_info(clinical_visits)").fetchall()}
+        for col_name, col_def in (("temperature_c", "REAL"), ("blood_glucose", "REAL")):
+            if col_name not in cv_cols:
+                conn.execute(f"ALTER TABLE clinical_visits ADD COLUMN {col_name} {col_def}")
 
         # Ensure test_results.appointment_id and image_path exist on upgraded databases
         tr_cols = {r["name"] for r in conn.execute("PRAGMA table_info(test_results)").fetchall()}

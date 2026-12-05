@@ -1037,20 +1037,67 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
             parts.append(line)
         return "; ".join(parts)
 
+    def _opt_float(self, val: Any) -> Optional[float]:
+        if val in (None, ""):
+            return None
+        try:
+            return float(val)
+        except Exception:
+            return None
+
+    def _format_vitals_summary(
+        self,
+        bp: str = "",
+        hr: Optional[float] = None,
+        wt: Optional[float] = None,
+        o2: Optional[float] = None,
+        temp: Optional[float] = None,
+        bg: Optional[float] = None,
+    ) -> str:
+        parts: List[str] = []
+        if bp:
+            parts.append(f"BP {bp}")
+        if hr is not None:
+            parts.append(f"HR {hr:g} bpm")
+        if wt is not None:
+            parts.append(f"Weight {wt:g} kg")
+        if o2 is not None:
+            parts.append(f"SpO2 {o2:g}%")
+        if temp is not None:
+            parts.append(f"Temp {temp:g}°C")
+        if bg is not None:
+            parts.append(f"Blood Glucose {bg:g} mg/dL")
+        return ", ".join(parts)
+
     def _sync_finished_appointment_to_visit(self, conn: Any, appt_row: Any) -> None:
         """Automatically record/update a finished appointment in clinical_visits so it appears in Patient Detail."""
         aid = appt_row["appointment_id"]
         visit_id = f"VIS-{aid}"
+        keys = set(appt_row.keys())
         vitals = str(appt_row["vitals"] or "")
         m_bp = re.search(r"(\d{2,3}\s*/\s*\d{2,3})", vitals)
         m_hr = re.search(r"(?:hr|pulse|heart\s*rate)\s*[:=]?\s*(\d{2,3})", vitals, re.IGNORECASE)
         m_wt = re.search(r"(\d+(?:\.\d+)?)\s*kg", vitals, re.IGNORECASE)
         m_o2 = re.search(r"(?:sao2|spo2)\s*[:=]?\s*(\d+(?:\.\d+)?)", vitals, re.IGNORECASE)
+        m_tp = re.search(r"(?:temp|temperature)\s*[:=]?\s*(\d+(?:\.\d+)?)", vitals, re.IGNORECASE)
+        m_bg = re.search(r"(?:blood\s*glucose|blood\s*sugar|glucose|bg)\s*[:=]?\s*(\d+(?:\.\d+)?)", vitals, re.IGNORECASE)
 
-        bp = m_bp.group(1).replace(" ", "") if m_bp else None
-        hr = float(m_hr.group(1)) if m_hr else None
-        wt = float(m_wt.group(1)) if m_wt else None
-        o2 = float(m_o2.group(1)) if m_o2 else None
+        bp = (appt_row["bp"] if "bp" in keys and appt_row["bp"] else None) or (m_bp.group(1).replace(" ", "") if m_bp else None)
+        hr = (appt_row["heart_rate"] if "heart_rate" in keys and appt_row["heart_rate"] is not None else None)
+        if hr is None and m_hr:
+            hr = float(m_hr.group(1))
+        wt = (appt_row["weight_kg"] if "weight_kg" in keys and appt_row["weight_kg"] is not None else None)
+        if wt is None and m_wt:
+            wt = float(m_wt.group(1))
+        o2 = (appt_row["sao2"] if "sao2" in keys and appt_row["sao2"] is not None else None)
+        if o2 is None and m_o2:
+            o2 = float(m_o2.group(1))
+        tp = (appt_row["temperature_c"] if "temperature_c" in keys and appt_row["temperature_c"] is not None else None)
+        if tp is None and m_tp:
+            tp = float(m_tp.group(1))
+        bg = (appt_row["blood_glucose"] if "blood_glucose" in keys and appt_row["blood_glucose"] is not None else None)
+        if bg is None and m_bg:
+            bg = float(m_bg.group(1))
 
         plan_parts: List[str] = []
         if (appt_row["prescription"] or "").strip():
@@ -1070,8 +1117,8 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
             """
             INSERT INTO clinical_visits
                 (visit_id, patient_id, visit_date, chief_complaint, weight_kg,
-                 blood_pressure, heart_rate, sao2, diagnosis, management_plan)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 blood_pressure, heart_rate, sao2, temperature_c, blood_glucose, diagnosis, management_plan)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(visit_id) DO UPDATE SET
                 visit_date = excluded.visit_date,
                 chief_complaint = excluded.chief_complaint,
@@ -1079,10 +1126,12 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
                 blood_pressure = COALESCE(excluded.blood_pressure, clinical_visits.blood_pressure),
                 heart_rate = COALESCE(excluded.heart_rate, clinical_visits.heart_rate),
                 sao2 = COALESCE(excluded.sao2, clinical_visits.sao2),
+                temperature_c = COALESCE(excluded.temperature_c, clinical_visits.temperature_c),
+                blood_glucose = COALESCE(excluded.blood_glucose, clinical_visits.blood_glucose),
                 diagnosis = COALESCE(excluded.diagnosis, clinical_visits.diagnosis),
                 management_plan = excluded.management_plan
             """,
-            (visit_id, appt_row["patient_id"], appt_row["appointment_date"], cc, wt, bp, hr, o2, diag, management_plan),
+            (visit_id, appt_row["patient_id"], appt_row["appointment_date"], cc, wt, bp, hr, o2, tp, bg, diag, management_plan),
         )
 
     def _serialize_appointment(self, row: Any) -> Dict[str, Any]:
@@ -1144,6 +1193,12 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
             if stage not in valid_stage_names:
                 raise ValueError(f"Stage must be one of {tuple(valid_stage_names)}.")
             vitals_text = (body.get("vitals") or "").strip()
+            bp_val = (body.get("bp") or "").strip()
+            hr_val = self._opt_float(body.get("heart_rate"))
+            wt_val = self._opt_float(body.get("weight_kg"))
+            o2_val = self._opt_float(body.get("sao2"))
+            temp_val = self._opt_float(body.get("temperature_c"))
+            bg_val = self._opt_float(body.get("blood_glucose"))
             if isinstance(new_patient, dict) and (new_patient.get("full_name") or "").strip():
                 full_name = (new_patient.get("full_name") or "").strip()
                 gender = (new_patient.get("gender") or "Other").strip()
@@ -1183,8 +1238,13 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
                         now,
                     ),
                 )
-                if t_val is not None and not vitals_text:
-                    vitals_text = f"Temp {t_val}°C"
+                if w_val is not None and wt_val is None:
+                    wt_val = w_val
+                if t_val is not None and temp_val is None:
+                    temp_val = t_val
+            structured_vitals = self._format_vitals_summary(bp_val, hr_val, wt_val, o2_val, temp_val, bg_val)
+            if structured_vitals:
+                vitals_text = structured_vitals
             if not pid:
                 raise ValueError("Please select a patient or enter new patient details.")
             if not conn.execute("SELECT 1 FROM patients WHERE patient_id = ?", (pid,)).fetchone():
@@ -1203,14 +1263,16 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
                 """
                 INSERT INTO appointments
                     (appointment_id, patient_id, doctor_name, appointment_date, appointment_time, stage,
-                     chief_complaint, vitals, consultation_notes, diagnosis, ordered_tests, test_orders_json,
+                     chief_complaint, vitals, bp, heart_rate, weight_kg, sao2, temperature_c, blood_glucose,
+                     consultation_notes, diagnosis, ordered_tests, test_orders_json,
                      prescription, medications_json, next_appointment_date, next_notes, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     appt_id, pid, doctor_name, appt_date, appt_time, stage,
                     (body.get("chief_complaint") or "").strip(),
                     vitals_text,
+                    bp_val, hr_val, wt_val, o2_val, temp_val, bg_val,
                     (body.get("consultation_notes") or "").strip(),
                     (body.get("diagnosis") or "").strip(),
                     ordered_tests_text,
@@ -1298,11 +1360,26 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
                 medications_json = existing["medications_json"] if "medications_json" in existing.keys() else "[]"
                 prescription_text = (body.get("prescription", existing["prescription"]) or "").strip()
 
+            ex_keys = set(existing.keys())
+            bp_val = (body.get("bp", existing["bp"] if "bp" in ex_keys else "") or "").strip()
+            hr_val = self._opt_float(body["heart_rate"]) if "heart_rate" in body else (existing["heart_rate"] if "heart_rate" in ex_keys else None)
+            wt_val = self._opt_float(body["weight_kg"]) if "weight_kg" in body else (existing["weight_kg"] if "weight_kg" in ex_keys else None)
+            o2_val = self._opt_float(body["sao2"]) if "sao2" in body else (existing["sao2"] if "sao2" in ex_keys else None)
+            temp_val = self._opt_float(body["temperature_c"]) if "temperature_c" in body else (existing["temperature_c"] if "temperature_c" in ex_keys else None)
+            bg_val = self._opt_float(body["blood_glucose"]) if "blood_glucose" in body else (existing["blood_glucose"] if "blood_glucose" in ex_keys else None)
+
+            if any(k in body for k in ("bp", "heart_rate", "weight_kg", "sao2", "temperature_c", "blood_glucose")):
+                vitals_text = self._format_vitals_summary(bp_val, hr_val, wt_val, o2_val, temp_val, bg_val)
+            else:
+                vitals_text = (body.get("vitals", existing["vitals"]) or "").strip()
+
             conn.execute(
                 """
                 UPDATE appointments
                 SET doctor_name = ?, appointment_date = ?, appointment_time = ?, stage = ?,
-                    chief_complaint = ?, vitals = ?, consultation_notes = ?, diagnosis = ?,
+                    chief_complaint = ?, vitals = ?, bp = ?, heart_rate = ?, weight_kg = ?,
+                    sao2 = ?, temperature_c = ?, blood_glucose = ?,
+                    consultation_notes = ?, diagnosis = ?,
                     ordered_tests = ?, test_orders_json = ?, prescription = ?, medications_json = ?,
                     next_appointment_date = ?, next_notes = ?, updated_at = ?
                 WHERE appointment_id = ?
@@ -1313,7 +1390,8 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
                     (body.get("appointment_time", existing["appointment_time"]) or "").strip(),
                     stage,
                     (body.get("chief_complaint", existing["chief_complaint"]) or "").strip(),
-                    (body.get("vitals", existing["vitals"]) or "").strip(),
+                    vitals_text,
+                    bp_val, hr_val, wt_val, o2_val, temp_val, bg_val,
                     (body.get("consultation_notes", existing["consultation_notes"]) or "").strip(),
                     (body.get("diagnosis", existing["diagnosis"]) or "").strip(),
                     ordered_tests_text,
