@@ -36,6 +36,9 @@
         e.preventDefault();
         if (highlightIdx >= 0 && filteredOpts[highlightIdx]) {
           selectOption(filteredOpts[highlightIdx].value);
+        } else if (activeSelect && activeSelect.dataset.allowCustom === "true") {
+          const customBtn = menuEl.querySelector(".ss-add-custom");
+          if (customBtn) selectCustomOption(customBtn.dataset.customVal);
         }
       } else if (e.key === "Escape") {
         e.preventDefault();
@@ -113,39 +116,72 @@
     }
   }
 
+  function selectCustomOption(rawValue) {
+    if (!activeSelect) return;
+    const val = String(rawValue || "").trim();
+    if (!val) return;
+    let existing = Array.from(activeSelect.options).find(
+      (o) => o.value.toLowerCase() === val.toLowerCase()
+    );
+    if (!existing) {
+      existing = new Option(val, val, true, true);
+      activeSelect.add(existing);
+    }
+    selectOption(existing.value);
+  }
+
   function renderOptions(query) {
     if (!activeSelect || !menuEl) return;
-    const q = (query || "").trim().toLowerCase();
+    const allowCustom = activeSelect.dataset.allowCustom === "true";
+    const typed = (query || "").trim();
+    const q = typed.toLowerCase();
     const listEl = menuEl.querySelector(".ss-options");
     const allOpts = Array.from(activeSelect.options).filter((o) => !o.hidden);
     filteredOpts = q
       ? allOpts.filter((o) => o.textContent.toLowerCase().includes(q) || String(o.value).toLowerCase().includes(q))
       : allOpts;
 
-    if (!filteredOpts.length) {
+    const hasExact = typed && allOpts.some((o) => String(o.value).trim().toLowerCase() === q || o.textContent.trim().toLowerCase() === q);
+    const customRowHtml =
+      allowCustom && typed && !hasExact
+        ? `<button type="button" class="ss-option ss-add-custom ${!filteredOpts.length ? "highlighted" : ""}" data-custom-val="${escapeHtml(typed)}" style="color:var(--blue-primary,#0078D4); font-weight:600">
+             <span>+ Add &amp; Use &ldquo;${escapeHtml(typed)}&rdquo;</span>
+           </button>`
+        : "";
+
+    if (!filteredOpts.length && !customRowHtml) {
       highlightIdx = -1;
       listEl.innerHTML = `<div class="ss-empty">No matching options</div>`;
       return;
     }
 
     const curVal = activeSelect.value;
-    highlightIdx = Math.max(
-      0,
-      filteredOpts.findIndex((o) => o.value === curVal)
-    );
+    highlightIdx = filteredOpts.length
+      ? Math.max(
+          0,
+          filteredOpts.findIndex((o) => o.value === curVal)
+        )
+      : -1;
 
-    listEl.innerHTML = filteredOpts
-      .map((opt, idx) => {
-        const isSel = opt.value === curVal;
-        const isHi = idx === highlightIdx;
-        return `<button type="button" class="ss-option ${isSel ? "selected" : ""} ${isHi ? "highlighted" : ""}" data-idx="${idx}" ${opt.disabled ? "disabled" : ""}>
-          <span>${escapeHtml(opt.textContent.trim())}</span>
-          ${isSel ? `<span class="ss-check">&#10003;</span>` : ""}
-        </button>`;
-      })
-      .join("");
+    listEl.innerHTML =
+      customRowHtml +
+      filteredOpts
+        .map((opt, idx) => {
+          const isSel = opt.value === curVal;
+          const isHi = idx === highlightIdx;
+          return `<button type="button" class="ss-option ${isSel ? "selected" : ""} ${isHi ? "highlighted" : ""}" data-idx="${idx}" ${opt.disabled ? "disabled" : ""}>
+            <span>${escapeHtml(opt.textContent.trim())}</span>
+            ${isSel ? `<span class="ss-check">&#10003;</span>` : ""}
+          </button>`;
+        })
+        .join("");
 
-    listEl.querySelectorAll(".ss-option").forEach((btn) => {
+    const customBtn = listEl.querySelector(".ss-add-custom");
+    if (customBtn) {
+      customBtn.addEventListener("click", () => selectCustomOption(customBtn.dataset.customVal));
+    }
+
+    listEl.querySelectorAll(".ss-option:not(.ss-add-custom)").forEach((btn) => {
       btn.addEventListener("click", () => {
         const idx = Number(btn.dataset.idx);
         const opt = filteredOpts[idx];
@@ -192,6 +228,7 @@
     trigger.setAttribute("aria-expanded", "true");
 
     const searchInput = menuEl.querySelector(".ss-search-input");
+    searchInput.placeholder = select.dataset.allowCustom === "true" ? "Search or type new name..." : "Search...";
     searchInput.value = "";
     renderOptions("");
     menuEl.classList.remove("hidden");

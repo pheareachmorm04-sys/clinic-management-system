@@ -42,6 +42,7 @@ from .security import (
 
 SESSION_COOKIE = "clinic_session"
 PUBLIC_API_PATHS = {"/health", "/api/login", "/api/logout", "/api/branding", "/api/branding/logo", "/api/branding/header-logo"}
+REPORT_LOGO_TYPES = ("ordonnance", "prescription_demandee", "permission_letter", "lab_order", "visit_report")
 DEFAULT_BRANDING = {
     "brand_name": "ClinicLab",
     "brand_subtitle": "Test Results System",
@@ -50,7 +51,8 @@ DEFAULT_BRANDING = {
     "logo_file": "",
     "report_print_name": "",
     "print_header_logo_file": "",
-    "print_header_logo_reports": "ordonnance,lab_order,visit_report",
+    "print_header_logo_reports": "ordonnance,prescription_demandee,permission_letter,lab_order,visit_report",
+    "report_logos": {},
 }
 ALLOWED_LOGO_EXTENSIONS = {".png", ".jpg", ".jpeg", ".svg", ".webp"}
 MAX_FAILED_LOGINS = 5
@@ -294,7 +296,7 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
             elif path == "/api/branding/logo":
                 self._handle_get_branding_logo("logo_file")
             elif path == "/api/branding/header-logo":
-                self._handle_get_branding_logo("print_header_logo_file")
+                self._handle_get_branding_logo("print_header_logo_file", qs.get("report", "").strip())
             elif path == "/api/me":
                 user = self._current_user()
                 caps = get_role_capabilities(user["role"], self.db_path)
@@ -348,19 +350,7 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
                     return
                 self._handle_r2_unused_images()
             elif path == "/api/doctors":
-                with db_session(self.db_path) as conn:
-                    rows = [
-                        dict(r)
-                        for r in conn.execute(
-                            """
-                            SELECT id, username, full_name, email, role
-                            FROM users
-                            WHERE is_active = 1 AND (lower(role) = 'doctor' OR full_name LIKE 'Dr.%')
-                            ORDER BY CASE WHEN lower(role) = 'doctor' THEN 0 ELSE 1 END, full_name
-                            """
-                        ).fetchall()
-                    ]
-                self._send_json(rows)
+                self._handle_list_doctors()
             elif path == "/api/results":
                 self._handle_list_results(qs)
             elif re.fullmatch(r"/api/results/[^/]+/image", path):
@@ -439,7 +429,8 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
             elif path == "/api/branding/logo":
                 self._handle_upload_branding_logo("logo_file", "brand_logo_")
             elif path == "/api/branding/header-logo":
-                self._handle_upload_branding_logo("print_header_logo_file", "print_header_")
+                qs_post = {k: v[0] for k, v in parse_qs(parsed.query).items()}
+                self._handle_upload_branding_logo("print_header_logo_file", "print_header_", qs_post.get("report", "").strip())
             elif path == "/api/ai-providers":
                 if not self._require("api_keys:write"):
                     return
@@ -1176,6 +1167,79 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
             (visit_id, appt_row["patient_id"], appt_row["appointment_date"], cc, wt, bp, hr, o2, tp, bg, diag, management_plan),
         )
 
+    def _remember_doctor_name(self, conn: Any, doctor_name: str) -> None:
+        name = (doctor_name or "").strip()
+        if not name:
+            return
+        row = conn.execute("SELECT value FROM app_settings WHERE key = 'saved_doctors'").fetchone()
+        saved: List[str] = []
+        if row and row["value"]:
+            try:
+                parsed = json.loads(row["value"])
+                if isinstance(parsed, list):
+                    saved = [str(x).strip() for x in parsed if str(x).strip()]
+            except Exception:
+                saved = []
+        if any(x.lower() == name.lower() for x in saved):
+            return
+        saved.append(name)
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        conn.execute(
+            """
+            INSERT INTO app_settings (key, value, updated_at)
+            VALUES ('saved_doctors', ?, ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+            """,
+            (json.dumps(saved), now),
+        )
+
+    def _handle_list_doctors(self) -> None:
+        with db_session(self.db_path) as conn:
+            user_rows = [
+                dict(r)
+                for r in conn.execute(
+                    """
+                    SELECT id, username, full_name, email, role
+                    FROM users
+                    WHERE is_active = 1 AND (lower(role) = 'doctor' OR full_name LIKE 'Dr.%')
+                    ORDER BY CASE WHEN lower(role) = 'doctor' THEN 0 ELSE 1 END, full_name
+                    """
+                ).fetchall()
+            ]
+            seen = {str(r["full_name"]).strip().lower() for r in user_rows if r.get("full_name")}
+
+            extra_names: List[str] = []
+            s_row = conn.execute("SELECT value FROM app_settings WHERE key = 'saved_doctors'").fetchone()
+            if s_row and s_row["value"]:
+                try:
+                    parsed = json.loads(s_row["value"])
+                    if isinstance(parsed, list):
+                        extra_names.extend(str(x).strip() for x in parsed if str(x).strip())
+                except Exception:
+                    pass
+            appt_rows = conn.execute(
+                "SELECT DISTINCT doctor_name FROM appointments WHERE doctor_name IS NOT NULL AND trim(doctor_name) != ''"
+            ).fetchall()
+            extra_names.extend(str(r["doctor_name"]).strip() for r in appt_rows if str(r["doctor_name"]).strip())
+
+            external_rows: List[Dict[str, Any]] = []
+            for ename in sorted(extra_names, key=lambda s: s.lower()):
+                key = ename.lower()
+                if key in seen:
+                    continue
+                seen.add(key)
+                external_rows.append(
+                    {
+                        "id": None,
+                        "username": "",
+                        "full_name": ename,
+                        "email": "",
+                        "role": "External",
+                        "is_external": True,
+                    }
+                )
+        self._send_json(user_rows + external_rows)
+
     def _serialize_appointment(self, row: Any) -> Dict[str, Any]:
         d = dict(row)
         try:
@@ -1190,8 +1254,15 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
                 meds = []
         except Exception:
             meds = []
+        try:
+            perm = json.loads(d.get("permission_letter_json") or "{}")
+            if not isinstance(perm, dict):
+                perm = {}
+        except Exception:
+            perm = {}
         d["test_orders"] = orders
         d["medications"] = meds
+        d["permission_letter"] = perm
         return d
 
     def _handle_list_appointments(self, qs: Dict[str, str]) -> None:
@@ -1301,14 +1372,22 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
             if medications and not prescription_text:
                 prescription_text = self._format_prescription_summary(medications)
 
+            if doctor_name:
+                self._remember_doctor_name(conn, doctor_name)
+            perm_json = (
+                json.dumps(body.get("permission_letter"))
+                if isinstance(body.get("permission_letter"), dict)
+                else "{}"
+            )
             conn.execute(
                 """
                 INSERT INTO appointments
                     (appointment_id, patient_id, doctor_name, appointment_date, appointment_time, stage,
                      chief_complaint, vitals, bp, heart_rate, weight_kg, sao2, temperature_c, blood_glucose,
                      consultation_notes, diagnosis, ordered_tests, test_orders_json,
-                     prescription, medications_json, next_appointment_date, next_notes, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     prescription, medications_json, requested_rx_title, requested_rx_body, permission_letter_json,
+                     next_appointment_date, next_notes, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     appt_id, pid, doctor_name, appt_date, appt_time, stage,
@@ -1321,6 +1400,9 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
                     json.dumps(test_orders),
                     prescription_text,
                     json.dumps(medications),
+                    (body.get("requested_rx_title") or "").strip(),
+                    (body.get("requested_rx_body") or "").strip(),
+                    perm_json,
                     (body.get("next_appointment_date") or "").strip(),
                     (body.get("next_notes") or "").strip(),
                     now, now,
@@ -1415,6 +1497,19 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
             else:
                 vitals_text = (body.get("vitals", existing["vitals"]) or "").strip()
 
+            req_rx_title = (
+                body.get("requested_rx_title", existing["requested_rx_title"] if "requested_rx_title" in ex_keys else "") or ""
+            ).strip()
+            req_rx_body = (
+                body.get("requested_rx_body", existing["requested_rx_body"] if "requested_rx_body" in ex_keys else "") or ""
+            ).strip()
+            if "permission_letter" in body and isinstance(body.get("permission_letter"), dict):
+                perm_json = json.dumps(body.get("permission_letter"))
+            else:
+                perm_json = existing["permission_letter_json"] if "permission_letter_json" in ex_keys else "{}"
+
+            if doctor_name:
+                self._remember_doctor_name(conn, doctor_name)
             conn.execute(
                 """
                 UPDATE appointments
@@ -1423,6 +1518,7 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
                     sao2 = ?, temperature_c = ?, blood_glucose = ?,
                     consultation_notes = ?, diagnosis = ?,
                     ordered_tests = ?, test_orders_json = ?, prescription = ?, medications_json = ?,
+                    requested_rx_title = ?, requested_rx_body = ?, permission_letter_json = ?,
                     next_appointment_date = ?, next_notes = ?, updated_at = ?
                 WHERE appointment_id = ?
                 """,
@@ -1440,6 +1536,9 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
                     test_orders_json,
                     prescription_text,
                     medications_json,
+                    req_rx_title,
+                    req_rx_body,
+                    perm_json,
                     next_date,
                     next_notes,
                     now,
@@ -2463,8 +2562,31 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
     # =========================================================================
     # CLINIC BRANDING CUSTOMIZATION (LOGO, NAME, SUBTITLE, COLOR)
     # =========================================================================
+    def _with_branding_urls(self, cfg: Dict[str, Any]) -> Dict[str, Any]:
+        cfg["logo_url"] = f"/api/branding/logo?v={cfg['logo_file']}" if cfg.get("logo_file") else ""
+        cfg["print_header_logo_url"] = (
+            f"/api/branding/header-logo?v={cfg['print_header_logo_file']}"
+            if cfg.get("print_header_logo_file")
+            else ""
+        )
+        raw_map = cfg.get("report_logos") if isinstance(cfg.get("report_logos"), dict) else {}
+        clean_map = {
+            k: str(v).strip()
+            for k, v in raw_map.items()
+            if k in REPORT_LOGO_TYPES and str(v or "").strip()
+        }
+        cfg["report_logos"] = clean_map
+        cfg["report_logo_urls"] = {
+            k: f"/api/branding/header-logo?report={k}&v={v}"
+            for k, v in clean_map.items()
+        }
+        return cfg
+
     def _get_branding(self) -> Dict[str, Any]:
-        cfg = dict(DEFAULT_BRANDING)
+        cfg: Dict[str, Any] = {
+            k: (dict(v) if isinstance(v, dict) else v)
+            for k, v in DEFAULT_BRANDING.items()
+        }
         with db_session(self.db_path) as conn:
             row = conn.execute("SELECT value FROM app_settings WHERE key = 'branding'").fetchone()
             if row:
@@ -2473,19 +2595,22 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
                     if isinstance(saved, dict):
                         for k in DEFAULT_BRANDING:
                             if k in saved and saved[k] is not None:
-                                cfg[k] = str(saved[k])
+                                if k == "report_logos" and isinstance(saved[k], dict):
+                                    cfg[k] = dict(saved[k])
+                                else:
+                                    cfg[k] = str(saved[k])
                 except Exception:
                     pass
-        cfg["logo_url"] = f"/api/branding/logo?v={cfg['logo_file']}" if cfg.get("logo_file") else ""
-        cfg["print_header_logo_url"] = (
-            f"/api/branding/header-logo?v={cfg['print_header_logo_file']}"
-            if cfg.get("print_header_logo_file")
-            else ""
-        )
-        return cfg
+        return self._with_branding_urls(cfg)
 
     def _save_branding_dict(self, cfg: Dict[str, Any]) -> Dict[str, Any]:
-        clean = {k: str(cfg.get(k, DEFAULT_BRANDING[k])) for k in DEFAULT_BRANDING}
+        clean: Dict[str, Any] = {}
+        for k, default_val in DEFAULT_BRANDING.items():
+            if k == "report_logos":
+                raw = cfg.get(k) if isinstance(cfg.get(k), dict) else {}
+                clean[k] = {rk: str(rv).strip() for rk, rv in raw.items() if rk in REPORT_LOGO_TYPES and str(rv or "").strip()}
+            else:
+                clean[k] = str(cfg.get(k, default_val))
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         with db_session(self.db_path) as conn:
             conn.execute(
@@ -2496,13 +2621,7 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
                 """,
                 (json.dumps(clean), now),
             )
-        clean["logo_url"] = f"/api/branding/logo?v={clean['logo_file']}" if clean.get("logo_file") else ""
-        clean["print_header_logo_url"] = (
-            f"/api/branding/header-logo?v={clean['print_header_logo_file']}"
-            if clean.get("print_header_logo_file")
-            else ""
-        )
-        return clean
+        return self._with_branding_urls(clean)
 
     def _delete_branding_upload(self, file_ref: str) -> None:
         if not file_ref:
@@ -2527,8 +2646,11 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
         logo_text = (body.get("logo_text", cur["logo_text"]) or "+").strip()[:4]
         primary_color = (body.get("primary_color", cur["primary_color"]) or "#0078D4").strip()
         report_print_name = (body.get("report_print_name", cur.get("report_print_name", "")) or "").strip()
-        allowed_report_keys = ("ordonnance", "lab_order", "visit_report")
-        raw_reports = body.get("print_header_logo_reports", cur.get("print_header_logo_reports", "ordonnance,lab_order,visit_report"))
+        allowed_report_keys = REPORT_LOGO_TYPES
+        raw_reports = body.get(
+            "print_header_logo_reports",
+            cur.get("print_header_logo_reports", ",".join(REPORT_LOGO_TYPES)),
+        )
         if isinstance(raw_reports, list):
             report_list = [str(x).strip() for x in raw_reports if str(x).strip() in allowed_report_keys]
         else:
@@ -2550,6 +2672,16 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
             self._delete_branding_upload(print_header_logo_file)
             print_header_logo_file = ""
 
+        report_logos = dict(cur.get("report_logos") or {})
+        if body.get("clear_all_report_logos"):
+            for rk, rf in list(report_logos.items()):
+                self._delete_branding_upload(rf)
+            report_logos = {}
+        clear_rpt = (body.get("clear_report_logo") or "").strip()
+        if clear_rpt and clear_rpt in report_logos:
+            self._delete_branding_upload(report_logos[clear_rpt])
+            del report_logos[clear_rpt]
+
         updated = self._save_branding_dict(
             {
                 "brand_name": brand_name[:60],
@@ -2560,17 +2692,20 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
                 "report_print_name": report_print_name[:120],
                 "print_header_logo_file": print_header_logo_file,
                 "print_header_logo_reports": print_header_logo_reports,
+                "report_logos": report_logos,
             }
         )
         self._send_json(updated)
 
-    def _handle_upload_branding_logo(self, field_key: str = "logo_file", prefix: str = "brand_logo_") -> None:
+    def _handle_upload_branding_logo(
+        self, field_key: str = "logo_file", prefix: str = "brand_logo_", report_type: str = ""
+    ) -> None:
         ct = self.headers.get("Content-Type", "")
         length = int(self.headers.get("Content-Length", "0"))
         if length > 5 * 1024 * 1024:
             raise ValueError("Logo image exceeds 5 MB limit.")
         body = self.rfile.read(length)
-        _, files = _parse_multipart(ct, body)
+        fields, files = _parse_multipart(ct, body)
         if "file" not in files:
             raise ValueError("No logo image uploaded.")
         orig_name, file_bytes, _ = files["file"]
@@ -2578,24 +2713,43 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
         if ext not in ALLOWED_LOGO_EXTENSIONS:
             raise ValueError("Logo must be PNG, JPG, SVG, or WEBP.")
 
-        cur = self._get_branding()
-        self._delete_branding_upload(cur.get(field_key, ""))
+        rpt_key = (report_type or fields.get("report_type") or "").strip()
+        if rpt_key and rpt_key not in REPORT_LOGO_TYPES:
+            raise ValueError(f"Unsupported report type '{rpt_key}'.")
 
-        new_name = f"{prefix}{uuid.uuid4().hex[:8]}{ext}"
+        cur = self._get_branding()
+        if rpt_key:
+            r_map = dict(cur.get("report_logos") or {})
+            self._delete_branding_upload(r_map.get(rpt_key, ""))
+            new_name = f"rpt_logo_{rpt_key}_{uuid.uuid4().hex[:8]}{ext}"
+        else:
+            self._delete_branding_upload(cur.get(field_key, ""))
+            new_name = f"{prefix}{uuid.uuid4().hex[:8]}{ext}"
+
         mime_logo = mimetypes.guess_type(new_name)[0] or "image/png"
         if is_r2_configured():
-            r2_key = f"uploads/{new_name}"
-            r2_put_bytes(r2_key, file_bytes, content_type=mime_logo)
-            cur[field_key] = r2_key
+            saved_ref = f"uploads/{new_name}"
+            r2_put_bytes(saved_ref, file_bytes, content_type=mime_logo)
         else:
             (UPLOAD_DIR / new_name).write_bytes(file_bytes)
-            cur[field_key] = new_name
+            saved_ref = new_name
+
+        if rpt_key:
+            r_map = dict(cur.get("report_logos") or {})
+            r_map[rpt_key] = saved_ref
+            cur["report_logos"] = r_map
+        else:
+            cur[field_key] = saved_ref
         updated = self._save_branding_dict(cur)
         self._send_json(updated, HTTPStatus.CREATED)
 
-    def _handle_get_branding_logo(self, field_key: str = "logo_file") -> None:
+    def _handle_get_branding_logo(self, field_key: str = "logo_file", report_type: str = "") -> None:
         cfg = self._get_branding()
-        logo_file = cfg.get(field_key, "")
+        logo_file = ""
+        if report_type and report_type in REPORT_LOGO_TYPES:
+            logo_file = (cfg.get("report_logos") or {}).get(report_type, "")
+        if not logo_file:
+            logo_file = cfg.get(field_key, "")
         if not logo_file:
             self._send_json({"error": "No custom logo set"}, HTTPStatus.NOT_FOUND)
             return
@@ -2665,6 +2819,10 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
             logo = (branding.get(key) or "").strip().lstrip("/")
             if logo:
                 used.add(logo if logo.startswith("uploads/") else f"uploads/{logo}")
+        for rlogo in (branding.get("report_logos") or {}).values():
+            rel_rl = str(rlogo or "").strip().lstrip("/")
+            if rel_rl:
+                used.add(rel_rl if rel_rl.startswith("uploads/") else f"uploads/{rel_rl}")
         return used
 
     def _handle_r2_unused_images(self) -> None:

@@ -176,15 +176,17 @@ async function renderBrandingPage() {
           </form>
 
           <div style="margin-top:12px; padding-top:10px; border-top:1px dashed var(--border-subtle)">
-            <div style="font-size:12px; font-weight:600; margin-bottom:6px; color:var(--text-primary)">Apply Report Header Logo to:</div>
+            <div style="font-size:12px; font-weight:600; margin-bottom:6px; color:var(--text-primary)">Apply Default Header Logo to:</div>
             <div style="display:flex; gap:12px; flex-wrap:wrap" id="printHeaderReportChecks">
               ${[
                 ["ordonnance", "Ordonnance Médicale"],
+                ["prescription_demandee", "Préscription demandée"],
+                ["permission_letter", "Permission Letter (លិខិតបញ្ជាក់)"],
                 ["lab_order", "Lab Order"],
                 ["visit_report", "Visit Report"],
               ]
                 .map(([key, label]) => {
-                  const enabledList = String(b.print_header_logo_reports ?? "ordonnance,lab_order,visit_report")
+                  const enabledList = String(b.print_header_logo_reports ?? "ordonnance,prescription_demandee,permission_letter,lab_order,visit_report")
                     .split(",")
                     .map((s) => s.trim())
                     .filter(Boolean);
@@ -193,6 +195,40 @@ async function renderBrandingPage() {
                     <input type="checkbox" class="print-hdr-rpt-cb" value="${key}" ${checked} />
                     <span>${label}</span>
                   </label>`;
+                })
+                .join("")}
+            </div>
+          </div>
+
+          <div style="margin-top:12px; padding-top:10px; border-top:1px dashed var(--border-subtle)">
+            <div style="font-size:12px; font-weight:600; margin-bottom:6px; color:var(--text-primary)">Custom Logo per Report (Different Header Logo per Print):</div>
+            <div style="display:flex; flex-direction:column; gap:8px">
+              ${[
+                ["ordonnance", "Ordonnance Médicale"],
+                ["prescription_demandee", "Préscription demandée"],
+                ["permission_letter", "Permission Letter (លិខិតបញ្ជាក់)"],
+                ["lab_order", "Lab Order"],
+                ["visit_report", "Visit Report"],
+              ]
+                .map(([key, label]) => {
+                  const rUrl = (b.report_logo_urls && b.report_logo_urls[key]) || "";
+                  return `
+                    <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; padding:6px 8px; border:1px solid var(--border-subtle); border-radius:6px; background:#FAFAFA">
+                      <div style="display:flex; align-items:center; gap:8px; min-width:165px">
+                        ${
+                          rUrl
+                            ? `<img src="${esc(rUrl)}" alt="${esc(label)}" style="height:28px; max-width:95px; object-fit:contain; border-radius:3px; background:#fff; border:1px solid #E5E7EB" />`
+                            : `<span class="badge badge-Low" style="font-size:10.5px">Default</span>`
+                        }
+                        <span style="font-size:12px; font-weight:600">${label}</span>
+                      </div>
+                      <form class="per-report-logo-form" data-report-type="${key}" style="display:flex; align-items:center; gap:6px; flex-wrap:wrap">
+                        <input name="file" type="file" accept=".png,.jpg,.jpeg,.svg,.webp" class="fluent-input" style="max-width:195px; font-size:11px; padding:2px 6px" required />
+                        <button type="submit" class="btn btn-outline btn-sm">Upload</button>
+                        ${rUrl ? `<button type="button" class="btn btn-danger btn-sm btn-clear-rpt-logo" data-report-type="${key}" title="Use default logo again">&times;</button>` : ""}
+                      </form>
+                    </div>
+                  `;
                 })
                 .join("")}
             </div>
@@ -328,6 +364,41 @@ async function renderBrandingPage() {
     });
   });
 
+  document.querySelectorAll(".per-report-logo-form").forEach((form) => {
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const rptType = form.dataset.reportType;
+      try {
+        const updated = await api(`/api/branding/header-logo?report=${encodeURIComponent(rptType)}`, {
+          method: "POST",
+          body: new FormData(form),
+        });
+        applyBranding(updated);
+        notify(`Saved custom header logo for ${rptType.replace("_", " ")}.`);
+        await renderBrandingPage();
+      } catch (err) {
+        notify(err.message, "error");
+      }
+    });
+  });
+
+  document.querySelectorAll(".btn-clear-rpt-logo").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const rptType = btn.dataset.reportType;
+      try {
+        const updated = await api("/api/branding", {
+          method: "PUT",
+          body: JSON.stringify({ clear_report_logo: rptType }),
+        });
+        applyBranding(updated);
+        notify("Removed custom report logo (reverted to default).");
+        await renderBrandingPage();
+      } catch (err) {
+        notify(err.message, "error");
+      }
+    });
+  });
+
   document.getElementById("btnResetBrand").addEventListener("click", async () => {
     try {
       const updated = await api("/api/branding", {
@@ -340,7 +411,8 @@ async function renderBrandingPage() {
           primary_color: "#0078D4",
           clear_logo: true,
           clear_print_header_logo: true,
-          print_header_logo_reports: ["ordonnance", "lab_order", "visit_report"],
+          clear_all_report_logos: true,
+          print_header_logo_reports: ["ordonnance", "prescription_demandee", "permission_letter", "lab_order", "visit_report"],
         }),
       });
       applyBranding(updated);

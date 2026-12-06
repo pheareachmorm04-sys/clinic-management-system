@@ -199,6 +199,9 @@ def init_db(db_path: Path = DB_PATH) -> None:
                 test_orders_json TEXT DEFAULT '[]',
                 prescription TEXT DEFAULT '',
                 medications_json TEXT DEFAULT '[]',
+                requested_rx_title TEXT DEFAULT '',
+                requested_rx_body TEXT DEFAULT '',
+                permission_letter_json TEXT DEFAULT '{}',
                 next_appointment_date TEXT DEFAULT '',
                 next_notes TEXT DEFAULT '',
                 created_at TEXT NOT NULL,
@@ -325,6 +328,9 @@ def init_db(db_path: Path = DB_PATH) -> None:
             ("sao2", "REAL"),
             ("temperature_c", "REAL"),
             ("blood_glucose", "REAL"),
+            ("requested_rx_title", "TEXT DEFAULT ''"),
+            ("requested_rx_body", "TEXT DEFAULT ''"),
+            ("permission_letter_json", "TEXT DEFAULT '{}'"),
         ):
             if col_name not in a_cols:
                 conn.execute(f"ALTER TABLE appointments ADD COLUMN {col_name} {col_def}")

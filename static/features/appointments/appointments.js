@@ -239,6 +239,98 @@ async function deleteAppointment(apptId) {
   }
 }
 
+function renderDoctorComboHtml({ id = "", value = "", options = [], style = "", required = false, placeholder = "Type or select doctor..." } = {}) {
+  const cleanOpts = [...new Set((options || []).map((x) => String(x || "").trim()).filter(Boolean))];
+  if (value && !cleanOpts.some((x) => x.toLowerCase() === String(value).trim().toLowerCase())) {
+    cleanOpts.unshift(String(value).trim());
+  }
+  return `
+    <div class="doc-combo" ${style ? `style="${style}"` : ""} data-doc-options="${esc(JSON.stringify(cleanOpts))}">
+      <input type="text" name="doctor_name" ${id ? `id="${esc(id)}"` : ""} class="fluent-input doc-combo-input"
+             value="${esc(value || "")}" placeholder="${esc(placeholder)}" autocomplete="off" ${required ? "required" : ""} />
+      <button type="button" class="doc-combo-btn" title="Select saved doctor" tabindex="-1">&#9662;</button>
+      <div class="doc-combo-menu hidden"></div>
+    </div>
+  `;
+}
+
+function bindDoctorComboboxes(root = document) {
+  root.querySelectorAll(".doc-combo").forEach((wrap) => {
+    if (wrap.dataset.bound === "1") return;
+    wrap.dataset.bound = "1";
+    const inp = wrap.querySelector(".doc-combo-input");
+    const btn = wrap.querySelector(".doc-combo-btn");
+    const menu = wrap.querySelector(".doc-combo-menu");
+    let options = [];
+    try {
+      options = JSON.parse(wrap.dataset.docOptions || "[]");
+    } catch (_) {
+      options = [];
+    }
+
+    const renderMenu = (filterText = "") => {
+      const q = String(filterText || "").trim().toLowerCase();
+      const cur = (inp.value || "").trim().toLowerCase();
+      const list = q ? options.filter((name) => name.toLowerCase().includes(q)) : options;
+      if (!list.length) {
+        menu.innerHTML = q
+          ? `<div class="doc-combo-empty">Using custom: &ldquo;${esc(inp.value.trim())}&rdquo; (auto-saved on Save)</div>`
+          : `<div class="doc-combo-empty">Type a doctor name to add</div>`;
+        return;
+      }
+      menu.innerHTML = list
+        .map(
+          (name) => `<button type="button" class="doc-combo-opt ${name.toLowerCase() === cur ? "is-selected" : ""}" data-doc-val="${esc(name)}">
+            <span>${esc(name)}</span>
+            ${name.toLowerCase() === cur ? `<span>&#10003;</span>` : ""}
+          </button>`
+        )
+        .join("");
+      menu.querySelectorAll(".doc-combo-opt").forEach((optBtn) => {
+        optBtn.addEventListener("mousedown", (e) => {
+          e.preventDefault();
+          inp.value = optBtn.dataset.docVal || "";
+          menu.classList.add("hidden");
+          inp.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+      });
+    };
+
+    const closeMenu = () => menu.classList.add("hidden");
+
+    btn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const willOpen = menu.classList.contains("hidden");
+      document.querySelectorAll(".doc-combo-menu").forEach((m) => m.classList.add("hidden"));
+      if (willOpen) {
+        renderMenu("");
+        menu.classList.remove("hidden");
+        inp.focus();
+      }
+    });
+
+    inp.addEventListener("input", () => {
+      if (!menu.classList.contains("hidden")) {
+        renderMenu(inp.value);
+      }
+    });
+
+    inp.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown" && menu.classList.contains("hidden")) {
+        renderMenu("");
+        menu.classList.remove("hidden");
+      } else if (e.key === "Escape") {
+        closeMenu();
+      }
+    });
+
+    inp.addEventListener("blur", () => {
+      setTimeout(closeMenu, 140);
+    });
+  });
+}
+
 // ============================================================================
 // 1. RECEPTIONIST DRAWER: Register Patient (Existing or New) & Point to Doctor
 // ============================================================================
@@ -358,10 +450,7 @@ async function openRegisterAppointmentDrawer(existing, preselectedPatientId = ""
           <div class="appt-section-title">2. Point to Doctor Checkup</div>
           <div class="form-group">
             <label>Assign Doctor <span class="req">*</span></label>
-            <select name="doctor_name" id="regDoctorInput" class="fluent-select" required>
-              <option value="">-- Select Doctor --</option>
-              ${doctorOptions.map((name) => `<option value="${esc(name)}" ${name === defaultDoc ? "selected" : ""}>${esc(name)}</option>`).join("")}
-            </select>
+            ${renderDoctorComboHtml({ id: "regDoctorInput", value: defaultDoc, options: doctorOptions, required: true })}
           </div>
           <div class="form-grid" style="margin-top:8px">
             <div class="form-group">
@@ -393,7 +482,7 @@ async function openRegisterAppointmentDrawer(existing, preselectedPatientId = ""
       </form>
     `
   );
-
+  bindDoctorComboboxes();
   let patientMode = "existing";
   const toggleWrap = document.getElementById("patientModeToggle");
   const drawerPanel = document.querySelector(".drawer-panel");
@@ -615,22 +704,32 @@ function _resolveBrandingUrl(url) {
   return src;
 }
 
-function _isPrintHeaderLogoEnabledFor(reportType) {
+function _getReportHeaderLogoInfo(reportType) {
   const b = state.branding || {};
-  if (!b.print_header_logo_url) return false;
+  const specificUrl = b.report_logo_urls && b.report_logo_urls[reportType] ? _resolveBrandingUrl(b.report_logo_urls[reportType]) : "";
+  if (specificUrl) {
+    return { headerLogoUrl: specificUrl, useHeaderLogo: true };
+  }
+  const defaultUrl = _resolveBrandingUrl(b.print_header_logo_url || "");
+  if (!defaultUrl) return { headerLogoUrl: "", useHeaderLogo: false };
   const raw = b.print_header_logo_reports;
-  if (raw === undefined || raw === null) return true;
+  if (raw === undefined || raw === null) return { headerLogoUrl: defaultUrl, useHeaderLogo: true };
   const list = String(raw)
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
-  return list.includes(reportType);
+  return { headerLogoUrl: defaultUrl, useHeaderLogo: list.includes(reportType) };
 }
 
 function _buildPrintActionBarHtml({ brandColor = "#0078D4", shareText = "", printLabel = "Print", mode = "report", headerLogoUrl = "", useHeaderLogo = false } = {}) {
-  const safeText = JSON.stringify(String(shareText || ""));
-  const safeMode = JSON.stringify(String(mode || "report"));
-  const safeHeaderLogoUrl = JSON.stringify(String(headerLogoUrl || ""));
+  const safeText = JSON.stringify(String(shareText || "")).replace(/<\//g, "<\\/");
+  const safeMode = JSON.stringify(String(mode || "report")).replace(/<\//g, "<\\/");
+  const safeHeaderLogoUrl = JSON.stringify(String(headerLogoUrl || "")).replace(/<\//g, "<\\/");
+  const safeAppOrigin = JSON.stringify(
+    window.location && window.location.origin && /^https?:\/\//i.test(window.location.origin)
+      ? window.location.origin
+      : "https://t.me"
+  );
   const initUseLogo = Boolean(headerLogoUrl && useHeaderLogo);
   return {
     css: `
@@ -713,6 +812,7 @@ function _buildPrintActionBarHtml({ brandColor = "#0078D4", shareText = "", prin
       (function () {
         var PRINT_MODE = ${safeMode};
         var HEADER_LOGO_URL = ${safeHeaderLogoUrl};
+        var APP_ORIGIN = ${safeAppOrigin};
         var shareText = ${safeText};
         var toggleBtn = document.getElementById("btnToggleShareMenu");
         var menu = document.getElementById("printShareMenu");
@@ -746,12 +846,12 @@ function _buildPrintActionBarHtml({ brandColor = "#0078D4", shareText = "", prin
             var h = probe.naturalHeight || 0;
             if (w && h && (w / h) >= 2.2 && bannerHost) {
               bannerHost.innerHTML = '<div class="print-banner-wrap"><img src="' + HEADER_LOGO_URL + '" alt="Header Logo" class="print-banner-img" /></div>';
-              if (PRINT_MODE === "ordonnance" && defaultHeader) defaultHeader.style.display = "none";
+              if ((PRINT_MODE === "ordonnance" || PRINT_MODE === "prescription_demandee" || PRINT_MODE === "permission_letter") && defaultHeader) defaultHeader.style.display = "none";
               else if (defaultHeaderLeft) defaultHeaderLeft.style.display = "none";
             } else if (logoSlot) {
               logoSlot.classList.remove("hdr-logo-fallback");
               logoSlot.style.background = "transparent";
-              var imgCls = PRINT_MODE === "ordonnance" ? "ord-logo-img" : "hdr-logo-img";
+              var imgCls = (PRINT_MODE === "ordonnance" || PRINT_MODE === "prescription_demandee" || PRINT_MODE === "permission_letter") ? "ord-logo-img" : "hdr-logo-img";
               logoSlot.innerHTML = '<img src="' + HEADER_LOGO_URL + '" alt="Logo" class="' + imgCls + '" />';
             }
           };
@@ -765,28 +865,98 @@ function _buildPrintActionBarHtml({ brandColor = "#0078D4", shareText = "", prin
           });
         }
 
-        function showStatus(msg) {
+        function showStatus(msg, linkUrl, linkLabel) {
           if (!statusEl) return;
           statusEl.textContent = msg;
+          if (linkUrl && linkLabel) {
+            var a = document.createElement("a");
+            a.href = linkUrl;
+            a.target = "_blank";
+            a.rel = "noopener";
+            a.textContent = linkLabel;
+            a.style.marginLeft = "6px";
+            a.style.color = "#0078D4";
+            a.style.textDecoration = "underline";
+            statusEl.appendChild(document.createTextNode(" "));
+            statusEl.appendChild(a);
+          }
           if (statusTimer) clearTimeout(statusTimer);
-          statusTimer = setTimeout(function () { statusEl.textContent = ""; }, 2600);
+          statusTimer = setTimeout(function () { statusEl.textContent = ""; }, 6500);
         }
 
         function copyTextSilently(text) {
           try {
+            var ta = document.createElement("textarea");
+            ta.value = text;
+            ta.setAttribute("readonly", "");
+            ta.style.position = "fixed";
+            ta.style.left = "-9999px";
+            ta.style.opacity = "0";
+            document.body.appendChild(ta);
+            ta.select();
+            ta.setSelectionRange(0, text.length);
+            document.execCommand("copy");
+            ta.remove();
+          } catch (_) {}
+          try {
             if (navigator.clipboard && navigator.clipboard.writeText) {
               navigator.clipboard.writeText(text).catch(function () {});
-            } else {
-              var ta = document.createElement("textarea");
-              ta.value = text;
-              ta.style.position = "fixed";
-              ta.style.opacity = "0";
-              document.body.appendChild(ta);
-              ta.select();
-              document.execCommand("copy");
-              ta.remove();
             }
           } catch (_) {}
+        }
+
+        function triggerLinkClick(url, newTab) {
+          var a = document.createElement("a");
+          a.href = url;
+          if (newTab) {
+            a.target = "_blank";
+            a.rel = "noopener";
+          }
+          a.style.display = "none";
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+        }
+
+        function trimForUri(text, maxEncodedLen) {
+          var s = String(text || "");
+          if (encodeURIComponent(s).length <= maxEncodedLen) return s;
+          var suffix = "\\n... (full text copied)";
+          var lo = 0, hi = s.length;
+          while (lo < hi) {
+            var mid = (lo + hi + 1) >> 1;
+            if (encodeURIComponent(s.slice(0, mid) + suffix).length <= maxEncodedLen) lo = mid;
+            else hi = mid - 1;
+          }
+          return s.slice(0, lo) + suffix;
+        }
+
+        function launchAppWithFallback(appUrl, webFallbackUrl, label, copyNote) {
+          var appOpened = false;
+          var onLeave = function () {
+            appOpened = true;
+            window.removeEventListener("blur", onLeave);
+            document.removeEventListener("visibilitychange", onVis);
+          };
+          var onVis = function () {
+            if (document.hidden) onLeave();
+          };
+          window.addEventListener("blur", onLeave);
+          document.addEventListener("visibilitychange", onVis);
+
+          triggerLinkClick(appUrl, false);
+          showStatus(copyNote ? ("Opening " + label + " (" + copyNote + ")") : ("Opening " + label + "..."), webFallbackUrl, "Open " + label + " Web");
+
+          setTimeout(function () {
+            window.removeEventListener("blur", onLeave);
+            document.removeEventListener("visibilitychange", onVis);
+            if (!appOpened && document.hasFocus()) {
+              var w = window.open(webFallbackUrl, "_blank", "noopener");
+              if (w) {
+                showStatus("Opened " + label + (copyNote ? " (" + copyNote + ")" : ""));
+              }
+            }
+          }, 750);
         }
 
         if (toggleBtn && menu) {
@@ -798,22 +968,32 @@ function _buildPrintActionBarHtml({ brandColor = "#0078D4", shareText = "", prin
           menu.addEventListener("click", function (e) { e.stopPropagation(); });
         }
 
+        function getShareText() {
+          return shareText;
+        }
+
         if (tgBtn) {
           tgBtn.addEventListener("click", function () {
             menu.classList.remove("open");
-            copyTextSilently(shareText);
-            showStatus("Opening Telegram app...");
-            window.location.href = "tg://msg_url?url=%20&text=" + encodeURIComponent(shareText);
+            var txt = getShareText();
+            copyTextSilently(txt);
+            var safeShort = trimForUri(txt, 1400);
+            var encodedText = encodeURIComponent(safeShort);
+            var encodedUrl = encodeURIComponent(APP_ORIGIN);
+            var nativeTg = "tg://msg_url?url=" + encodedUrl + "&text=" + encodedText;
+            var webTg = "https://t.me/share/url?url=" + encodedUrl + "&text=" + encodedText;
+            launchAppWithFallback(nativeTg, webTg, "Telegram", "text copied");
           });
         }
 
         if (msgBtn) {
           msgBtn.addEventListener("click", function () {
             menu.classList.remove("open");
-            copyTextSilently(shareText);
-            showStatus("Opening Messenger app (text copied to paste)");
+            var txt = getShareText();
+            copyTextSilently(txt);
             var isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || "");
-            window.location.href = isMobile ? "fb-messenger://" : "messenger://";
+            var nativeMsg = isMobile ? "fb-messenger://" : "messenger://";
+            launchAppWithFallback(nativeMsg, "https://www.messenger.com/", "Messenger", "text copied — paste Ctrl+V");
           });
         }
       })();
@@ -829,8 +1009,7 @@ function buildBrandedPrintHtml(appt, { badgeHtml = "", bodyHtml = "", shareTitle
   const primaryColor = b.primary_color || "#0078D4";
   const logoText = b.logo_text || "+";
   const sidebarLogoSrc = _resolveBrandingUrl(b.logo_url || "");
-  const headerLogoUrl = _resolveBrandingUrl(b.print_header_logo_url || "");
-  const useHeaderLogo = _isPrintHeaderLogoEnabledFor(reportType);
+  const { headerLogoUrl, useHeaderLogo } = _getReportHeaderLogoInfo(reportType);
   const logoHtml = sidebarLogoSrc
     ? `<div id="printLogoSlot" class="hdr-logo-slot"><img src="${esc(sidebarLogoSrc)}" alt="${esc(clinicTitle)}" class="hdr-logo-img" /></div>`
     : `<div id="printLogoSlot" class="hdr-logo-slot hdr-logo-fallback" style="background:${esc(primaryColor)}">${esc(logoText)}</div>`;
@@ -962,7 +1141,16 @@ function printLabOrderSlip(appt, orders, diagnosis, notes) {
       <div>Lab Received By / Time: _______________________</div>
       <div>Doctor Signature: _______________________</div>
     </div>`;
-  win.document.write(buildBrandedPrintHtml(appt, { badgeHtml: `<div class="badge">GIVE TO LAB</div>`, bodyHtml, reportType: "lab_order" }));
+  const shareText = [
+    `Lab & Imaging Order — ${appt.patient_name || appt.patient_id || "—"} (${appt.patient_id || "—"})`,
+    appt.doctor_name ? `Doctor: ${fmtDoctor(appt.doctor_name)}` : "",
+    (diagnosis || appt.diagnosis) ? `Diagnosis: ${diagnosis || appt.diagnosis}` : "",
+    ...(orders || []).map((o, i) => `${i + 1}. ${o.name} [${o.type || "Blood Test"}]${o.notes ? ` — ${o.notes}` : ""}`),
+    notes ? `Notes: ${notes}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+  win.document.write(buildBrandedPrintHtml(appt, { badgeHtml: `<div class="badge">GIVE TO LAB</div>`, bodyHtml, shareText, reportType: "lab_order" }));
   win.document.close();
 }
 
@@ -1057,10 +1245,7 @@ async function openDoctorTestOrderDrawer(existing) {
           <span><strong>Patient:</strong> ${esc(existing.patient_name || existing.patient_id)} (${esc(existing.patient_id)})</span>
           <span style="display:inline-flex; align-items:center; gap:5px">
             <strong>Doctor:</strong>
-            <select name="doctor_name" class="fluent-select" style="width:auto; min-width:155px">
-              <option value="">-- Unassigned --</option>
-              ${doctorOptions.map((name) => `<option value="${esc(name)}" ${name === existing.doctor_name ? "selected" : ""}>${esc(name)}</option>`).join("")}
-            </select>
+            ${renderDoctorComboHtml({ value: existing.doctor_name || "", options: doctorOptions, style: "width:185px; min-width:155px" })}
           </span>
           <span><strong>Visit:</strong> ${esc(existing.appointment_date)} ${esc(existing.appointment_time || "")}</span>
         </div>
@@ -1085,9 +1270,11 @@ async function openDoctorTestOrderDrawer(existing) {
         </div>
 
         <div class="drawer-footer" style="justify-content:space-between; flex-wrap:wrap; gap:8px">
-          <div style="display:flex; gap:8px">
+          <div style="display:flex; gap:6px; flex-wrap:wrap">
             <button type="button" class="btn btn-subtle" onclick="closeDrawer()">Cancel</button>
             <button type="button" id="btnPrintLabOrder" class="btn btn-outline">&#128424; Print Give to Lab</button>
+            <button type="button" id="btnPrintDtoReqRx" class="btn btn-outline">&#128221; Préscription demandée</button>
+            <button type="button" id="btnPrintDtoPerm" class="btn btn-outline">&#128196; Permission Letter</button>
           </div>
           <div style="display:flex; gap:8px; flex-wrap:wrap">
             <button type="submit" class="btn btn-outline">Save Draft</button>
@@ -1098,6 +1285,7 @@ async function openDoctorTestOrderDrawer(existing) {
       </form>
     `
   );
+  bindDoctorComboboxes();
 
   const bindDto = () => {
     const host = document.getElementById("dtoBuilderHost");
@@ -1202,6 +1390,31 @@ async function openDoctorTestOrderDrawer(existing) {
       (fd.get("consultation_notes") || "").trim()
     );
   });
+  document.getElementById("btnPrintDtoReqRx").addEventListener("click", () => {
+    const fd = new FormData(document.getElementById("doctorTestOrderForm"));
+    const selectedDoc = (fd.get("doctor_name") || "").trim();
+    const notesVal = (fd.get("consultation_notes") || "").trim();
+    const orderLines = testOrders.map((o, i) => `${i + 1}- ${o.name}${o.notes ? ` (${o.notes})` : ""}`).join("\n");
+    openRequestedPrescriptionDrawer(
+      { ...existing, doctor_name: selectedDoc || existing.doctor_name },
+      {
+        diagnosis: (fd.get("diagnosis") || "").trim() || existing.diagnosis || "",
+        content: existing.requested_rx_body || notesVal || orderLines,
+        onBack: (updated) => openDoctorTestOrderDrawer(updated || existing),
+      }
+    );
+  });
+  document.getElementById("btnPrintDtoPerm").addEventListener("click", () => {
+    const fd = new FormData(document.getElementById("doctorTestOrderForm"));
+    const selectedDoc = (fd.get("doctor_name") || "").trim();
+    openPermissionLetterDrawer(
+      { ...existing, doctor_name: selectedDoc || existing.doctor_name },
+      {
+        diagnosis: (fd.get("diagnosis") || "").trim() || existing.diagnosis || "",
+        onBack: (updated) => openDoctorTestOrderDrawer(updated || existing),
+      }
+    );
+  });
   document.getElementById("doctorTestOrderForm").addEventListener("submit", (e) => {
     e.preventDefault();
     saveOrder(false);
@@ -1243,15 +1456,20 @@ function _formatFrenchDate(isoDate) {
   return `${d} ${months[m - 1] || m} ${y}`;
 }
 
-function _calcAgeYears(dob, refDate) {
-  if (!dob) return "";
+function _calcAgeNumber(dob, refDate) {
+  if (!dob) return null;
   const b = new Date(`${String(dob).slice(0, 10)}T00:00:00`);
   const r = refDate ? new Date(`${String(refDate).slice(0, 10)}T00:00:00`) : new Date();
-  if (Number.isNaN(b.getTime()) || Number.isNaN(r.getTime())) return "";
+  if (Number.isNaN(b.getTime()) || Number.isNaN(r.getTime())) return null;
   let age = r.getFullYear() - b.getFullYear();
   const mDiff = r.getMonth() - b.getMonth();
   if (mDiff < 0 || (mDiff === 0 && r.getDate() < b.getDate())) age--;
-  return age >= 0 ? `${age} ans` : "";
+  return age >= 0 ? age : null;
+}
+
+function _calcAgeYears(dob, refDate) {
+  const age = _calcAgeNumber(dob, refDate);
+  return age !== null ? `${age} ans` : "";
 }
 
 function _formatSexFrench(gender) {
@@ -1273,8 +1491,7 @@ function printPrescriptionSlip(appt, meds, diagnosis, patient = null) {
   const brandName = (b.report_print_name || "").trim() || b.brand_name || "ClinicLab";
   const brandSub = b.brand_subtitle || "Ordonnance Médicale";
   const sidebarLogoSrc = _resolveBrandingUrl(b.logo_url || "");
-  const headerLogoUrl = _resolveBrandingUrl(b.print_header_logo_url || "");
-  const useHeaderLogo = _isPrintHeaderLogoEnabledFor("ordonnance");
+  const { headerLogoUrl, useHeaderLogo } = _getReportHeaderLogoInfo("ordonnance");
   const logoHtml = sidebarLogoSrc
     ? `<img src="${esc(sidebarLogoSrc)}" alt="Logo" class="ord-logo-img" />`
     : `<div class="ord-logo-fallback">${esc(b.logo_text || "+")}</div>`;
@@ -1490,6 +1707,781 @@ function printPrescriptionSlip(appt, meds, diagnosis, patient = null) {
 </body>
 </html>`);
   win.document.close();
+}
+
+function printRequestedPrescriptionSlip(
+  appt,
+  { diagnosis = "", content = "", title = "Préscription demandée", patient = null } = {}
+) {
+  const win = window.open("", "_blank", "width=820,height=920");
+  if (!win) {
+    notify("Popup blocked — please allow popups to print Préscription demandée.", "error");
+    return;
+  }
+
+  const b = state.branding || {};
+  const brandColor = b.primary_color || "#0070C0";
+  const brandName = (b.report_print_name || "").trim() || b.brand_name || "ClinicLab";
+  const brandSub = b.brand_subtitle || "Ordonnance Médicale";
+  const sidebarLogoSrc = _resolveBrandingUrl(b.logo_url || "");
+  const { headerLogoUrl, useHeaderLogo } = _getReportHeaderLogoInfo("prescription_demandee");
+  const logoHtml = sidebarLogoSrc
+    ? `<img src="${esc(sidebarLogoSrc)}" alt="Logo" class="ord-logo-img" />`
+    : `<div class="ord-logo-fallback">${esc(b.logo_text || "+")}</div>`;
+
+  const p = patient || {};
+  const patientName = (p.full_name || appt.patient_name || appt.patient_id || "—").toUpperCase();
+  const patientCode = p.patient_id || appt.patient_id || "—";
+  const gRaw = String(p.gender || appt.gender || "").trim().toLowerCase();
+  const sexCode = gRaw.startsWith("m") ? "M" : gRaw.startsWith("f") ? "F" : (p.gender || appt.gender || "—");
+  const ageNum = _calcAgeNumber(p.dob, appt.appointment_date);
+  const sexAgeLabel = ageNum !== null ? `${sexCode}/${ageNum}` : sexCode;
+  const diagText = String(diagnosis || appt.diagnosis || "").trim();
+  const rawDoc = String(appt.doctor_name || "").trim().replace(/^(dr\.?\s+)+/i, "");
+  const docDisplay = rawDoc || "—";
+  const dateFr = _formatFrenchDate(appt.appointment_date || new Date().toISOString().slice(0, 10));
+  const bodyText = String(content || appt.consultation_notes || appt.ordered_tests || "").trim();
+
+  const fullShareText = [
+    `${brandName} — ${title}`,
+    `Patient: ${patientName} (${patientCode}) | Sex: ${sexAgeLabel}`,
+    `Docteur: ${rawDoc ? `Dr. ${docDisplay}` : "—"} | Date: ${dateFr}`,
+    diagText ? `Diagnostics:\n${diagText}` : "",
+    bodyText ? `${title}:\n${bodyText}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+
+  const reqActionBar = _buildPrintActionBarHtml({
+    brandColor,
+    shareTitle: `${title} — ${patientName}`,
+    shareText: fullShareText,
+    printLabel: "Print Préscription demandée",
+    mode: "prescription_demandee",
+    headerLogoUrl,
+    useHeaderLogo,
+  });
+
+  win.document.write(`<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <title>Préscription demandée - ${esc(patientCode)}</title>
+  <style>
+    @page { size: A4; margin: 14mm 16mm; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 14px 18px 18px;
+      background: #F3F4F6;
+      font-family: "Times New Roman", Georgia, "Segoe UI", serif;
+      color: #111111;
+    }
+    ${reqActionBar.css}
+    .req-page {
+      width: 210mm; min-height: 277mm;
+      margin: 0 auto; padding: 14mm 16mm;
+      background: #FFFFFF;
+      box-shadow: 0 4px 18px rgba(0,0,0,0.08);
+      display: flex; flex-direction: column;
+    }
+    .ord-header {
+      display: flex; align-items: center; justify-content: space-between; gap: 16px;
+      padding-bottom: 10px;
+      border-bottom: 1.5px solid #111111;
+    }
+    .ord-logo-img { max-height: 68px; max-width: 90px; object-fit: contain; }
+    .ord-logo-fallback {
+      width: 58px; height: 58px; border-radius: 50%;
+      background: ${brandColor}; color: #FFFFFF;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 32px; font-weight: 700; font-family: "Segoe UI", sans-serif;
+      flex-shrink: 0;
+    }
+    .ord-header-center { flex: 1; text-align: center; color: ${brandColor}; }
+    .ord-clinic-name { font-size: 20px; font-weight: 700; letter-spacing: 0.3px; }
+    .ord-clinic-sub { font-size: 13px; margin-top: 3px; font-weight: 600; }
+    .ord-clinic-doc { font-size: 13px; margin-top: 3px; color: #1B4F72; }
+    .req-meta-wrap {
+      display: grid; grid-template-columns: 1.25fr 1fr; gap: 6px 24px;
+      padding: 8px 4px 10px;
+      border-bottom: 1.5px solid #111111;
+      font-size: 15px; line-height: 1.5;
+    }
+    .req-meta-table { width: 100%; border-collapse: collapse; }
+    .req-meta-table td { padding: 1px 4px; vertical-align: top; }
+    .req-meta-lbl { width: 82px; font-weight: 700; white-space: nowrap; }
+    .req-meta-sep { width: 12px; text-align: center; }
+    .req-patient-name { font-weight: 700; letter-spacing: 0.6px; }
+    .req-doc-name { font-weight: 700; }
+    .req-section-pad { padding: 0 36px; }
+    .req-diag-title {
+      margin-top: 22px; margin-bottom: 10px;
+      font-size: 16px; font-weight: 700; color: #111111;
+    }
+    .req-diag-body {
+      font-size: 15.5px; line-height: 1.65;
+      white-space: pre-wrap; color: #111111;
+      min-height: 28px;
+    }
+    .req-main-title {
+      text-align: center;
+      color: ${brandColor};
+      font-size: 16.5px; font-weight: 700;
+      margin: 48px 0 36px;
+    }
+    .req-main-body {
+      flex: 1;
+      font-size: 15.5px; line-height: 1.75;
+      white-space: pre-wrap; color: #111111;
+      min-height: 120px;
+    }
+    .req-footer {
+      margin-top: auto;
+      padding-top: 32px;
+      text-align: center;
+      color: ${brandColor};
+    }
+    .req-sig-doc { font-size: 15.5px; font-weight: 500; margin-bottom: 14px; }
+    .req-sig-title { font-size: 15.5px; font-weight: 500; }
+    @media print {
+      body { background: #FFFFFF; padding: 0; }
+      .no-print-bar { display: none !important; }
+      .req-page { width: auto; min-height: 265mm; margin: 0; padding: 0; box-shadow: none; }
+    }
+  </style>
+</head>
+<body>
+  ${reqActionBar.html}
+  <div class="req-page">
+    <div id="printCustomBannerHost"></div>
+    <div class="ord-header" id="printDefaultHeader">
+      <div id="printLogoSlot">${logoHtml}</div>
+      <div class="ord-header-center">
+        <div class="ord-clinic-name">${esc(brandName)}</div>
+        <div class="ord-clinic-sub">${esc(brandSub)}</div>
+        ${rawDoc ? `<div class="ord-clinic-doc">Dr. ${esc(docDisplay)}</div>` : ""}
+      </div>
+      <div style="width:58px"></div>
+    </div>
+
+    <div class="req-meta-wrap">
+      <table class="req-meta-table">
+        <tr><td class="req-meta-lbl">Code</td><td class="req-meta-sep">:</td><td>${esc(patientCode)}</td></tr>
+        <tr><td class="req-meta-lbl">Nom</td><td class="req-meta-sep">:</td><td class="req-patient-name">${esc(patientName)}</td></tr>
+        <tr><td class="req-meta-lbl">Sex</td><td class="req-meta-sep">:</td><td>${esc(sexAgeLabel)}</td></tr>
+      </table>
+      <table class="req-meta-table">
+        <tr><td class="req-meta-lbl">Docteur</td><td class="req-meta-sep">:</td><td class="req-doc-name">${rawDoc ? `Dr. ${esc(docDisplay)}` : "—"}</td></tr>
+        <tr><td class="req-meta-lbl">Date</td><td class="req-meta-sep">:</td><td>${esc(dateFr)}</td></tr>
+      </table>
+    </div>
+
+    <div class="req-section-pad">
+      <div class="req-diag-title">Diagnostics</div>
+      <div class="req-diag-body">${esc(diagText || "—")}</div>
+    </div>
+
+    <div class="req-main-title">${esc(title)}</div>
+
+    <div class="req-section-pad" style="flex:1; display:flex; flex-direction:column">
+      <div class="req-main-body">${esc(bodyText)}</div>
+    </div>
+
+    <div class="req-footer">
+      <div class="req-sig-doc">${rawDoc ? `Dr ${esc(docDisplay)}` : "Le Docteur"}</div>
+      <div class="req-sig-title">Médecin Hospitalier</div>
+    </div>
+  </div>
+  ${reqActionBar.script}
+</body>
+</html>`);
+  win.document.close();
+}
+
+async function openRequestedPrescriptionDrawer(
+  existing,
+  { diagnosis = "", content = "", title = "", patient = null, onBack = null } = {}
+) {
+  if (!existing || !existing.appointment_id) return;
+  const [detail, doctors] = await Promise.all([
+    patient ? Promise.resolve({ patient }) : api(`/api/patients/${encodeURIComponent(existing.patient_id)}`).catch(() => ({})),
+    api("/api/doctors").catch(() => []),
+  ]);
+  const pat = detail.patient || patient || {};
+  const doctorOptions = doctors.map((d) => d.full_name).filter(Boolean);
+  if (existing.doctor_name && !doctorOptions.includes(existing.doctor_name)) {
+    doctorOptions.unshift(existing.doctor_name);
+  }
+
+  const gRaw = String(pat.gender || existing.gender || "").trim().toLowerCase();
+  const sexCode = gRaw.startsWith("m") ? "M" : gRaw.startsWith("f") ? "F" : (pat.gender || existing.gender || "—");
+  const ageNum = _calcAgeNumber(pat.dob, existing.appointment_date);
+  const sexAgeLabel = ageNum !== null ? `${sexCode}/${ageNum}` : sexCode;
+  const initDiag = diagnosis || existing.diagnosis || "";
+  const initTitle = (title || existing.requested_rx_title || "Préscription demandée").trim();
+  const initBody = content || existing.requested_rx_body || existing.consultation_notes || existing.ordered_tests || "";
+
+  const drawerPanel = document.querySelector(".drawer-panel");
+  if (drawerPanel) drawerPanel.classList.add("drawer-wide");
+
+  openDrawer(
+    `Préscription demandée: ${existing.patient_name || existing.patient_id} (${existing.appointment_id})`,
+    `
+      <form id="requestedRxForm" class="drawer-form">
+        <div class="appt-summary-strip">
+          <span><strong>Code:</strong> ${esc(existing.patient_id)}</span>
+          <span><strong>Nom:</strong> ${esc((pat.full_name || existing.patient_name || existing.patient_id).toUpperCase())}</span>
+          <span><strong>Sex:</strong> ${esc(sexAgeLabel)}</span>
+          <span><strong>Date:</strong> ${esc(_formatFrenchDate(existing.appointment_date || new Date().toISOString().slice(0, 10)))}</span>
+        </div>
+
+        <div class="appt-section">
+          <div class="appt-section-title">Input Fields for Préscription demandée</div>
+          <div class="form-grid">
+            <div class="form-group">
+              <label>Docteur (Type new or click &#9662; to select)</label>
+              ${renderDoctorComboHtml({ value: existing.doctor_name || "", options: doctorOptions })}
+            </div>
+            <div class="form-group">
+              <label>Document Title</label>
+              <input name="requested_rx_title" class="fluent-input" value="${esc(initTitle)}" placeholder="Préscription demandée" />
+            </div>
+            <div class="form-group full">
+              <label>Diagnostics <span class="req">*</span></label>
+              <textarea name="diagnosis" rows="3" class="fluent-textarea" placeholder="e.g. DYSFECATION ET SYNDROME ULCEREUR&#10;Epaississement pariétale de la deuxième portion D2">${esc(initDiag)}</textarea>
+            </div>
+            <div class="form-group full">
+              <label>Préscription demandée / Referral / Test Request <span class="req">*</span></label>
+              <textarea name="requested_rx_body" rows="5" class="fluent-textarea" placeholder="e.g. Consultation gastrologue (DR. SOTHEARA)&#10;&#10;Tel: 016 333391">${esc(initBody)}</textarea>
+            </div>
+          </div>
+        </div>
+
+        <div class="drawer-footer" style="justify-content:space-between; flex-wrap:wrap; gap:8px">
+          <div style="display:flex; gap:6px">
+            ${onBack ? `<button type="button" id="btnReqRxBack" class="btn btn-subtle">&larr; Back</button>` : `<button type="button" class="btn btn-subtle" onclick="closeDrawer()">Cancel</button>`}
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap">
+            <button type="submit" class="btn btn-outline">Save Draft</button>
+            <button type="button" id="btnSaveAndPrintReqRx" class="btn btn-primary">&#128424; Save &amp; Print</button>
+          </div>
+        </div>
+      </form>
+    `
+  );
+
+  let latestRecord = { ...existing };
+  bindDoctorComboboxes();
+
+  const backBtn = document.getElementById("btnReqRxBack");
+  if (backBtn && onBack) {
+    backBtn.addEventListener("click", () => onBack(latestRecord));
+  }
+
+  const saveReqRx = async (doPrint = false) => {
+    const fd = new FormData(document.getElementById("requestedRxForm"));
+    const diagVal = (fd.get("diagnosis") || "").trim();
+    const titleVal = (fd.get("requested_rx_title") || "").trim() || "Préscription demandée";
+    const bodyVal = (fd.get("requested_rx_body") || "").trim();
+    const docVal = (fd.get("doctor_name") || "").trim();
+
+    if (doPrint && !diagVal && !bodyVal) {
+      notify("Please enter Diagnostics or Préscription demandée details before printing.", "error");
+      return;
+    }
+
+    try {
+      const updated = await api(`/api/appointments/${encodeURIComponent(existing.appointment_id)}`, {
+        method: "PUT",
+        body: JSON.stringify({
+          doctor_name: docVal,
+          diagnosis: diagVal,
+          requested_rx_title: titleVal,
+          requested_rx_body: bodyVal,
+        }),
+      });
+      latestRecord = updated;
+      notify("Préscription demandée saved.");
+      if (state.screen === "appointments") {
+        await renderAppointmentsPage();
+      } else if (state.screen === "dashboard") {
+        await renderDashboard();
+      }
+      if (doPrint) {
+        printRequestedPrescriptionSlip(updated, {
+          diagnosis: diagVal,
+          title: titleVal,
+          content: bodyVal,
+          patient: pat,
+        });
+      }
+    } catch (err) {
+      notify(err.message, "error");
+    }
+  };
+
+  document.getElementById("requestedRxForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    saveReqRx(false);
+  });
+  document.getElementById("btnSaveAndPrintReqRx").addEventListener("click", () => saveReqRx(true));
+}
+
+const PERMISSION_FOOTER_KEY = "cliniclab_permission_footer";
+
+function _toKhmerDigits(val) {
+  const map = ["០", "១", "២", "៣", "៤", "៥", "៦", "៧", "៨", "៩"];
+  return String(val ?? "").replace(/[0-9]/g, (d) => map[Number(d)]);
+}
+
+function _formatKhmerDate(isoDate) {
+  if (!isoDate) return "";
+  const parts = String(isoDate).slice(0, 10).split("-").map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return String(isoDate);
+  const months = [
+    "មករា", "កុម្ភៈ", "មីនា", "មេសា", "ឧសភា", "មិថុនា",
+    "កក្កដា", "សីហា", "កញ្ញា", "តុលា", "វិច្ឆិកា", "ធ្នូ",
+  ];
+  const [y, m, d] = parts;
+  return `ថ្ងៃទី ${_toKhmerDigits(String(d).padStart(2, "0"))} ខែ ${months[m - 1] || _toKhmerDigits(m)} ឆ្នាំ ${_toKhmerDigits(y)}`;
+}
+
+function _formatKhmerGender(gender) {
+  const g = String(gender || "").trim().toLowerCase();
+  if (g === "male" || g === "m") return "ប្រុស";
+  if (g === "female" || g === "f") return "ស្រី";
+  return gender || "—";
+}
+
+function _buildNumberedListText(raw, blueItems = false) {
+  const lines = String(raw || "")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (!lines.length) return `<div class="perm-empty">—</div>`;
+  return lines
+    .map((line, i) => {
+      const m = line.match(/^([0-9០-៩]+\s*[-.)])\s*(.*)$/);
+      const numPart = m ? m[1] : `${i + 1}-`;
+      const textPart = m ? m[2] : line;
+      return `<div class="perm-list-row">
+        <span class="perm-list-num">${esc(numPart)}</span>
+        <span class="perm-list-txt ${blueItems ? "is-blue" : ""}">${esc(textPart)}</span>
+      </div>`;
+    })
+    .join("");
+}
+
+function printPermissionLetterSlip(appt, letterData = {}, patient = null) {
+  const win = window.open("", "_blank", "width=820,height=920");
+  if (!win) {
+    notify("Popup blocked — please allow popups to print Permission Letter.", "error");
+    return;
+  }
+
+  const b = state.branding || {};
+  const brandColor = b.primary_color || "#0070C0";
+  const brandName = (b.report_print_name || "").trim() || b.brand_name || "ClinicLab";
+  const brandSub = b.brand_subtitle || "";
+  const sidebarLogoSrc = _resolveBrandingUrl(b.logo_url || "");
+  const { headerLogoUrl, useHeaderLogo } = _getReportHeaderLogoInfo("permission_letter");
+  const logoHtml = sidebarLogoSrc
+    ? `<img src="${esc(sidebarLogoSrc)}" alt="Logo" class="ord-logo-img" />`
+    : `<div class="ord-logo-fallback">${esc(b.logo_text || "+")}</div>`;
+
+  const p = patient || {};
+  const patientCode = p.patient_id || appt.patient_id || "—";
+  const rawDoc = String(appt.doctor_name || "").trim().replace(/^(dr\.?\s+)+/i, "");
+  const docDisplay = rawDoc || "—";
+
+  const title = (letterData.title || "លិខិតបញ្ជាក់").trim();
+  const dateDisplay = (letterData.date_display || _formatKhmerDate(letterData.letter_date || appt.appointment_date || new Date().toISOString().slice(0, 10))).trim();
+  const introText = (letterData.intro_text || "").trim();
+  const diagText = (letterData.diagnosis_text || appt.diagnosis || "").trim();
+  const treatmentText = (letterData.treatment_text || "").trim();
+  const opinionText = (letterData.opinion_text || "").trim();
+  const closingText = (letterData.closing_text || "").trim();
+  const footerText = (letterData.footer_text || "").trim();
+
+  const fullShareText = [
+    `${brandName} — ${title}`,
+    dateDisplay,
+    introText ? `សូមបញ្ជាក់ថា: ${introText}` : "",
+    diagText ? `រោគវិនិច្ឆ័យ:\n${diagText}` : "",
+    treatmentText ? `ការព្យាបាល (វេជ្ជបញ្ជា):\n${treatmentText}` : "",
+    opinionText ? `យោបល់: ${opinionText}` : "",
+    closingText,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+
+  const permActionBar = _buildPrintActionBarHtml({
+    brandColor,
+    shareTitle: `${title} — ${p.full_name || appt.patient_name || patientCode}`,
+    shareText: fullShareText,
+    printLabel: "Print Permission Letter",
+    mode: "permission_letter",
+    headerLogoUrl,
+    useHeaderLogo,
+  });
+
+  win.document.write(`<!DOCTYPE html>
+<html lang="km">
+<head>
+  <meta charset="UTF-8" />
+  <title>Permission Letter - ${esc(patientCode)}</title>
+  <style>
+    @page { size: A4; margin: 12mm 16mm; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 14px 18px 18px;
+      background: #F3F4F6;
+      font-family: "Khmer OS Siemreap", "Khmer OS", "Noto Sans Khmer", "Leelawadee UI", "Times New Roman", serif;
+      color: #111111;
+    }
+    ${permActionBar.css}
+    .perm-page {
+      width: 210mm; min-height: 277mm;
+      margin: 0 auto; padding: 12mm 16mm;
+      background: #FFFFFF;
+      box-shadow: 0 4px 18px rgba(0,0,0,0.08);
+      display: flex; flex-direction: column;
+    }
+    .ord-header {
+      display: flex; align-items: center; justify-content: space-between; gap: 16px;
+      padding-bottom: 10px;
+      border-bottom: 1.5px solid #111111;
+    }
+    .ord-logo-img { max-height: 68px; max-width: 90px; object-fit: contain; }
+    .ord-logo-fallback {
+      width: 58px; height: 58px; border-radius: 50%;
+      background: ${brandColor}; color: #FFFFFF;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 32px; font-weight: 700; font-family: "Segoe UI", sans-serif;
+      flex-shrink: 0;
+    }
+    .ord-header-center { flex: 1; text-align: center; color: ${brandColor}; }
+    .ord-clinic-name { font-size: 19px; font-weight: 700; }
+    .ord-clinic-sub { font-size: 13px; margin-top: 3px; font-weight: 600; }
+    .ord-clinic-doc { font-size: 13px; margin-top: 3px; color: #1B4F72; }
+    .perm-date-row {
+      text-align: right;
+      color: ${brandColor};
+      font-size: 14px;
+      margin: 14px 10px 4px 0;
+    }
+    .perm-title {
+      text-align: center;
+      color: ${brandColor};
+      font-size: 17px;
+      font-weight: 700;
+      text-decoration: underline;
+      text-underline-offset: 4px;
+      margin: 4px 0 22px;
+    }
+    .perm-body {
+      flex: 1;
+      font-size: 14.5px;
+      line-height: 1.85;
+    }
+    .perm-intro {
+      margin: 0 0 18px;
+      text-align: justify;
+      white-space: pre-wrap;
+    }
+    .perm-sec-head {
+      font-weight: 700;
+      font-size: 15px;
+      margin: 14px 0 6px;
+    }
+    .perm-sub-lbl {
+      font-weight: 400;
+      margin-left: 4px;
+    }
+    .perm-list-wrap {
+      padding-left: 22px;
+      margin-bottom: 12px;
+    }
+    .perm-list-row {
+      display: flex;
+      align-items: baseline;
+      gap: 10px;
+      margin: 4px 0;
+    }
+    .perm-list-num {
+      min-width: 24px;
+      color: #111111;
+    }
+    .perm-list-txt {
+      flex: 1;
+      font-family: "Times New Roman", "Khmer OS Siemreap", "Noto Sans Khmer", serif;
+      font-size: 14.5px;
+    }
+    .perm-list-txt.is-blue {
+      color: ${brandColor};
+      font-weight: 500;
+    }
+    .perm-empty { color: #6B7280; padding: 2px 0; }
+    .perm-opinion {
+      margin-top: 10px;
+      font-size: 14.5px;
+      line-height: 1.85;
+    }
+    .perm-closing {
+      margin-top: 6px;
+      font-size: 14.5px;
+    }
+    .perm-footer {
+      margin-top: auto;
+      padding-top: 10px;
+      border-top: 1px solid #93C5FD;
+      text-align: center;
+      font-size: 12.5px;
+      color: #6B7280;
+    }
+    @media print {
+      body { background: #FFFFFF; padding: 0; }
+      .no-print-bar { display: none !important; }
+      .perm-page { width: auto; min-height: 268mm; margin: 0; padding: 0; box-shadow: none; }
+    }
+  </style>
+</head>
+<body>
+  ${permActionBar.html}
+  <div class="perm-page">
+    <div id="printCustomBannerHost"></div>
+    <div class="ord-header" id="printDefaultHeader">
+      <div id="printLogoSlot">${logoHtml}</div>
+      <div class="ord-header-center">
+        <div class="ord-clinic-name">${esc(brandName)}</div>
+        ${brandSub ? `<div class="ord-clinic-sub">${esc(brandSub)}</div>` : ""}
+        ${rawDoc ? `<div class="ord-clinic-doc">Dr. ${esc(docDisplay)}</div>` : ""}
+      </div>
+      <div style="width:58px"></div>
+    </div>
+
+    <div class="perm-date-row">${esc(dateDisplay)}</div>
+    <div class="perm-title">${esc(title)}</div>
+
+    <div class="perm-body">
+      <div class="perm-intro"><strong>សូមបញ្ជាក់ថា:</strong> ${esc(introText)}</div>
+
+      <div class="perm-sec-head">រោគវិនិច្ឆ័យ</div>
+      <div class="perm-list-wrap">${_buildNumberedListText(diagText, true)}</div>
+
+      <div class="perm-sec-head">ការព្យាបាល<span class="perm-sub-lbl">(វេជ្ជបញ្ជា)</span></div>
+      <div class="perm-list-wrap">${_buildNumberedListText(treatmentText, false)}</div>
+
+      <div class="perm-opinion"><strong>យោបល់:</strong> ${esc(opinionText)}</div>
+      ${closingText ? `<div class="perm-closing">${esc(closingText)}</div>` : ""}
+    </div>
+
+    ${footerText ? `<div class="perm-footer">${esc(footerText)}</div>` : ""}
+  </div>
+  ${permActionBar.script}
+</body>
+</html>`);
+  win.document.close();
+}
+
+async function openPermissionLetterDrawer(
+  existing,
+  { diagnosis = "", medications = null, patient = null, onBack = null } = {}
+) {
+  if (!existing || !existing.appointment_id) return;
+  const [detail, doctors] = await Promise.all([
+    patient ? Promise.resolve({ patient }) : api(`/api/patients/${encodeURIComponent(existing.patient_id)}`).catch(() => ({})),
+    api("/api/doctors").catch(() => []),
+  ]);
+  const pat = detail.patient || patient || {};
+  const saved = existing.permission_letter && typeof existing.permission_letter === "object" ? existing.permission_letter : {};
+  const doctorOptions = doctors.map((d) => d.full_name).filter(Boolean);
+  if (existing.doctor_name && !doctorOptions.includes(existing.doctor_name)) {
+    doctorOptions.unshift(existing.doctor_name);
+  }
+
+  const patName = pat.full_name || existing.patient_name || existing.patient_id || "";
+  const patSexKh = _formatKhmerGender(pat.gender || existing.gender);
+  const ageNum = _calcAgeNumber(pat.dob, existing.appointment_date);
+  const patAgeKh = ageNum !== null ? _toKhmerDigits(ageNum) : "—";
+  const patCode = pat.patient_id || existing.patient_id || "";
+  const visitIso = existing.appointment_date || new Date().toISOString().slice(0, 10);
+  const letterIso = saved.letter_date || new Date().toISOString().slice(0, 10);
+  const symptomStr = (existing.chief_complaint || "").trim();
+
+  const defaultIntro =
+    `${patName} ភេទ${patSexKh} អាយុ ${patAgeKh} ឆ្នាំ អត្តលេខ ${_toKhmerDigits(patCode)} ` +
+    `បានមកពិនិត្យ និង ព្យាបាល និងតាមដាននៅ CABINET របស់យើងខ្ញុំចាប់ពីថ្ងៃទី ${visitIso}` +
+    (symptomStr ? ` ដោយមានអាការៈដូចជា ៖ ${symptomStr} ។` : " ។");
+
+  const medsArr = Array.isArray(medications)
+    ? medications
+    : Array.isArray(existing.medications)
+    ? existing.medications
+    : [];
+  const defaultMedsText = medsArr
+    .map((m) => {
+      const nameDose = [m.name, m.dosage && !String(m.name || "").toLowerCase().includes(String(m.dosage).toLowerCase()) ? m.dosage : ""].filter(Boolean).join(" ");
+      const qtyStr = m.qty ? ` ចំនួន ${m.qty}` : "";
+      const noteStr = m.notes ? ` ${m.notes}` : m.frequency ? ` (${m.frequency})` : "";
+      return `${nameDose}${qtyStr}${noteStr}`.trim();
+    })
+    .filter(Boolean)
+    .join("\n");
+
+  let rememberedFooter = "";
+  try {
+    rememberedFooter = localStorage.getItem(PERMISSION_FOOTER_KEY) || "";
+  } catch (_) {}
+
+  const initTitle = saved.title || "លិខិតបញ្ជាក់";
+  const initDateDisplay = saved.date_display || _formatKhmerDate(letterIso);
+  const initIntro = saved.intro_text || defaultIntro;
+  const initDiag = saved.diagnosis_text || diagnosis || existing.diagnosis || "";
+  const initTreatment = saved.treatment_text || defaultMedsText;
+  const initOpinion = saved.opinion_text || "សំរាក តាមដានបន្តតាមវេជ្ជបញ្ជាក្នុងករណីចាំបាច់ ។";
+  const initClosing = saved.closing_text || "លិខិតបញ្ជាក់នេះចេញឲ្យសាម៉ី ខ្លួនប្រើជាសេចក្ដីជូនដំណឹងដល់អង្គភាព ។";
+  const initFooter = saved.footer_text || rememberedFooter;
+
+  const drawerPanel = document.querySelector(".drawer-panel");
+  if (drawerPanel) drawerPanel.classList.add("drawer-wide");
+
+  openDrawer(
+    `Permission Letter (លិខិតបញ្ជាក់): ${patName} (${existing.appointment_id})`,
+    `
+      <form id="permissionLetterForm" class="drawer-form">
+        <div class="appt-summary-strip">
+          <span><strong>Patient:</strong> ${esc(patName)} (${esc(patCode)})</span>
+          <span><strong>Gender / Age:</strong> ${esc(patSexKh)} / ${esc(patAgeKh)} ឆ្នាំ</span>
+        </div>
+
+        <div class="appt-section">
+          <div class="appt-section-title">Input Fields for Permission Letter</div>
+          <div class="form-grid">
+            <div class="form-group">
+              <label>Docteur</label>
+              ${renderDoctorComboHtml({ value: existing.doctor_name || "", options: doctorOptions })}
+            </div>
+            <div class="form-group">
+              <label>Letter Title</label>
+              <input name="perm_title" class="fluent-input" value="${esc(initTitle)}" placeholder="លិខិតបញ្ជាក់" />
+            </div>
+            <div class="form-group">
+              <label>Letter Date</label>
+              <input name="perm_date" id="permLetterDateInput" type="date" class="fluent-input" value="${esc(letterIso)}" />
+            </div>
+            <div class="form-group">
+              <label>Display Date (Khmer / Custom)</label>
+              <input name="perm_date_display" id="permDateDisplayInput" class="fluent-input" value="${esc(initDateDisplay)}" />
+            </div>
+            <div class="form-group full">
+              <label>សូមបញ្ជាក់ថា (Opening Statement) <span class="req">*</span></label>
+              <textarea name="perm_intro" rows="3" class="fluent-textarea">${esc(initIntro)}</textarea>
+            </div>
+            <div class="form-group full">
+              <label>រោគវិនិច្ឆ័យ (Diagnosis — one item per line)</label>
+              <textarea name="perm_diagnosis" rows="3" class="fluent-textarea" placeholder="e.g. Hépatite B chronique...&#10;Hypocortisolisme">${esc(initDiag)}</textarea>
+            </div>
+            <div class="form-group full">
+              <label>ការព្យាបាល / វេជ្ជបញ្ជា (Treatment — one item per line)</label>
+              <textarea name="perm_treatment" rows="4" class="fluent-textarea" placeholder="e.g. ESOME 20 mg ចំនួន ២០គ្រាប់...">${esc(initTreatment)}</textarea>
+            </div>
+            <div class="form-group full">
+              <label>យោបល់ (Recommendation / Rest Days)</label>
+              <textarea name="perm_opinion" rows="2" class="fluent-textarea">${esc(initOpinion)}</textarea>
+            </div>
+            <div class="form-group full">
+              <label>Closing Statement</label>
+              <input name="perm_closing" class="fluent-input" value="${esc(initClosing)}" />
+            </div>
+            <div class="form-group full">
+              <label>Footer Address (auto-remembered for future letters)</label>
+              <input name="perm_footer" class="fluent-input" value="${esc(initFooter)}" placeholder="e.g. អាស័យដ្ឋាន: # ០៧៩ ផ្លូវជាតិលេខ ២ សង្កាត់ព្រែកឬស្សី ក្រុងតាខ្មៅ ខេត្តកណ្តាល ទូរស័ព្ទ: ..." />
+            </div>
+          </div>
+        </div>
+
+        <div class="drawer-footer" style="justify-content:space-between; flex-wrap:wrap; gap:8px">
+          <div>
+            ${onBack ? `<button type="button" id="btnPermBack" class="btn btn-subtle">&larr; Back</button>` : `<button type="button" class="btn btn-subtle" onclick="closeDrawer()">Cancel</button>`}
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap">
+            <button type="submit" class="btn btn-outline">Save Draft</button>
+            <button type="button" id="btnSaveAndPrintPerm" class="btn btn-primary">&#128424; Save &amp; Print</button>
+          </div>
+        </div>
+      </form>
+    `
+  );
+
+  bindDoctorComboboxes();
+  let latestRecord = { ...existing };
+
+  const dateEl = document.getElementById("permLetterDateInput");
+  const dateDispEl = document.getElementById("permDateDisplayInput");
+  if (dateEl && dateDispEl) {
+    dateEl.addEventListener("change", () => {
+      if (dateEl.value) dateDispEl.value = _formatKhmerDate(dateEl.value);
+    });
+  }
+
+  const backBtn = document.getElementById("btnPermBack");
+  if (backBtn && onBack) {
+    backBtn.addEventListener("click", () => onBack(latestRecord));
+  }
+
+  const savePermLetter = async (doPrint = false) => {
+    const fd = new FormData(document.getElementById("permissionLetterForm"));
+    const letterData = {
+      title: (fd.get("perm_title") || "").trim() || "លិខិតបញ្ជាក់",
+      letter_date: (fd.get("perm_date") || "").trim(),
+      date_display: (fd.get("perm_date_display") || "").trim(),
+      intro_text: (fd.get("perm_intro") || "").trim(),
+      diagnosis_text: (fd.get("perm_diagnosis") || "").trim(),
+      treatment_text: (fd.get("perm_treatment") || "").trim(),
+      opinion_text: (fd.get("perm_opinion") || "").trim(),
+      closing_text: (fd.get("perm_closing") || "").trim(),
+      footer_text: (fd.get("perm_footer") || "").trim(),
+    };
+    const docVal = (fd.get("doctor_name") || "").trim();
+
+    if (doPrint && !letterData.intro_text) {
+      notify("Please enter the opening statement (សូមបញ្ជាក់ថា) before printing.", "error");
+      return;
+    }
+
+    try {
+      localStorage.setItem(PERMISSION_FOOTER_KEY, letterData.footer_text);
+    } catch (_) {}
+
+    try {
+      const updated = await api(`/api/appointments/${encodeURIComponent(existing.appointment_id)}`, {
+        method: "PUT",
+        body: JSON.stringify({
+          doctor_name: docVal,
+          permission_letter: letterData,
+        }),
+      });
+      latestRecord = updated;
+      notify("Permission Letter saved.");
+      if (state.screen === "appointments") {
+        await renderAppointmentsPage();
+      } else if (state.screen === "dashboard") {
+        await renderDashboard();
+      }
+      if (doPrint) {
+        printPermissionLetterSlip(updated, letterData, pat);
+      }
+    } catch (err) {
+      notify(err.message, "error");
+    }
+  };
+
+  document.getElementById("permissionLetterForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    savePermLetter(false);
+  });
+  document.getElementById("btnSaveAndPrintPerm").addEventListener("click", () => savePermLetter(true));
 }
 
 async function openGiveMedicineDrawer(existing) {
@@ -1721,9 +2713,11 @@ async function openGiveMedicineDrawer(existing) {
         }
 
         <div class="drawer-footer" style="justify-content:space-between; flex-wrap:wrap; gap:8px">
-          <div style="display:flex; gap:8px">
+          <div style="display:flex; gap:6px; flex-wrap:wrap">
             <button type="button" class="btn btn-subtle" onclick="closeDrawer()">Cancel</button>
             <button type="button" id="btnPrintRx" class="btn btn-outline" ${!medications.length ? "disabled" : ""}>&#128424; Print Rx</button>
+            <button type="button" id="btnPrintMedReqRx" class="btn btn-outline">&#128221; Préscription demandée</button>
+            <button type="button" id="btnPrintMedPerm" class="btn btn-outline">&#128196; Permission Letter</button>
           </div>
           <div style="display:flex; gap:8px">
             ${
@@ -1819,6 +2813,24 @@ async function openGiveMedicineDrawer(existing) {
     }
     const diag = document.getElementById("medDiagnosisInput")?.value || existing.diagnosis || "";
     printPrescriptionSlip(existing, medications, diag, detail.patient || null);
+  });
+  document.getElementById("btnPrintMedReqRx").addEventListener("click", () => {
+    const diag = document.getElementById("medDiagnosisInput")?.value || existing.diagnosis || "";
+    openRequestedPrescriptionDrawer(existing, {
+      diagnosis: diag,
+      content: existing.requested_rx_body || existing.consultation_notes || existing.ordered_tests || "",
+      patient: detail.patient || null,
+      onBack: (updated) => openGiveMedicineDrawer(updated || existing),
+    });
+  });
+  document.getElementById("btnPrintMedPerm").addEventListener("click", () => {
+    const diag = document.getElementById("medDiagnosisInput")?.value || existing.diagnosis || "";
+    openPermissionLetterDrawer(existing, {
+      diagnosis: diag,
+      medications,
+      patient: detail.patient || null,
+      onBack: (updated) => openGiveMedicineDrawer(updated || existing),
+    });
   });
 
   const saveMedicine = async (finishVisit = false) => {
@@ -2054,7 +3066,11 @@ async function openDiscussResultDrawer(existing) {
         </div>
 
         <div class="drawer-footer" style="justify-content:space-between; flex-wrap:wrap; gap:8px">
-          <button type="button" class="btn btn-subtle" onclick="closeDrawer()">Cancel</button>
+          <div style="display:flex; gap:6px; flex-wrap:wrap">
+            <button type="button" class="btn btn-subtle" onclick="closeDrawer()">Cancel</button>
+            <button type="button" id="btnPrintDiscussReqRx" class="btn btn-outline">&#128221; Préscription demandée</button>
+            <button type="button" id="btnPrintDiscussPerm" class="btn btn-outline">&#128196; Permission Letter</button>
+          </div>
           <div style="display:flex; gap:8px; flex-wrap:wrap">
             <button type="submit" class="btn btn-outline">Save Discussion</button>
             <button type="button" id="btnDiscussFinishOnly" class="btn btn-outline">&#10003; Finish (No Medicine)</button>
@@ -2116,6 +3132,23 @@ async function openDiscussResultDrawer(existing) {
       notify("Result summary added to discussion notes.");
     });
   }
+  document.getElementById("btnPrintDiscussReqRx").addEventListener("click", () => {
+    const fd = new FormData(document.getElementById("discussResultForm"));
+    openRequestedPrescriptionDrawer(existing, {
+      diagnosis: (fd.get("diagnosis") || "").trim() || existing.diagnosis || "",
+      content: existing.requested_rx_body || (fd.get("consultation_notes") || "").trim() || existing.consultation_notes || "",
+      patient: detail.patient || null,
+      onBack: (updated) => openDiscussResultDrawer(updated || existing),
+    });
+  });
+  document.getElementById("btnPrintDiscussPerm").addEventListener("click", () => {
+    const fd = new FormData(document.getElementById("discussResultForm"));
+    openPermissionLetterDrawer(existing, {
+      diagnosis: (fd.get("diagnosis") || "").trim() || existing.diagnosis || "",
+      patient: detail.patient || null,
+      onBack: (updated) => openDiscussResultDrawer(updated || existing),
+    });
+  });
   document.getElementById("btnDiscussFinishOnly").addEventListener("click", () => saveDiscussion("Finish"));
   document.getElementById("btnDiscussToMedicine").addEventListener("click", () => saveDiscussion("Give Medicine"));
 }
@@ -2176,7 +3209,29 @@ function printVisitReport(appt, detail) {
       <div>Doctor Signature: _______________________</div>
     </div>`;
 
-  win.document.write(buildBrandedPrintHtml(appt, { bodyHtml, reportType: "visit_report" }));
+  const shareText = [
+    `Visit Report — ${appt.patient_name || appt.patient_id || "—"} (${appt.patient_id || "—"})`,
+    `Date: ${appt.appointment_date || "—"}${appt.doctor_name ? ` | Doctor: ${fmtDoctor(appt.doctor_name)}` : ""}`,
+    appt.diagnosis ? `Diagnosis: ${appt.diagnosis}` : "",
+    displayResults.length
+      ? "Lab Results:\n" +
+        displayResults
+          .map((r) => {
+            const val = r.result_value !== null && r.result_value !== undefined ? `${r.result_value} ${r.unit || ""}` : r.qualitative_value || "—";
+            return `- ${r.test_name}: ${val} [${r.status}]`;
+          })
+          .join("\n")
+      : "",
+    meds.length
+      ? "Prescription:\n" + meds.map((m, i) => `${i + 1}. ${m.name} ${m.dosage || ""} (${m.frequency || ""})`).join("\n")
+      : appt.prescription
+      ? `Prescription: ${appt.prescription}`
+      : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+
+  win.document.write(buildBrandedPrintHtml(appt, { bodyHtml, shareText, reportType: "visit_report" }));
   win.document.close();
 }
 
@@ -2241,6 +3296,8 @@ async function openVisitReportDrawer(existing) {
           <div style="display:flex; gap:8px; flex-wrap:wrap">
             <button type="button" class="btn btn-outline" onclick="closeDrawer(); navigate('patient-detail',{patientId:'${esc(existing.patient_id)}'})">Open Patient Timeline</button>
             ${meds.length ? `<button type="button" id="btnPrintCompletedOrdonnance" class="btn btn-outline">&#128138; Print Ordonnance</button>` : ""}
+            <button type="button" id="btnPrintCompletedReqRx" class="btn btn-outline">&#128221; Préscription demandée</button>
+            <button type="button" id="btnPrintCompletedPerm" class="btn btn-outline">&#128196; Permission Letter</button>
             <button type="button" id="btnPrintVisitReport" class="btn btn-primary">&#128424; Print Visit Report</button>
           </div>
         </div>
@@ -2254,6 +3311,22 @@ async function openVisitReportDrawer(existing) {
       printPrescriptionSlip(existing, meds, existing.diagnosis || "", detail.patient || null);
     });
   }
+  document.getElementById("btnPrintCompletedReqRx").addEventListener("click", () => {
+    openRequestedPrescriptionDrawer(existing, {
+      diagnosis: existing.diagnosis || "",
+      content: existing.requested_rx_body || existing.consultation_notes || existing.ordered_tests || "",
+      patient: detail.patient || null,
+      onBack: (updated) => openVisitReportDrawer(updated || existing),
+    });
+  });
+  document.getElementById("btnPrintCompletedPerm").addEventListener("click", () => {
+    openPermissionLetterDrawer(existing, {
+      diagnosis: existing.diagnosis || "",
+      medications: meds,
+      patient: detail.patient || null,
+      onBack: (updated) => openVisitReportDrawer(updated || existing),
+    });
+  });
   document.getElementById("btnPrintVisitReport").addEventListener("click", () => {
     printVisitReport(existing, detail);
   });
@@ -2538,10 +3611,7 @@ async function openDoctorCheckupDrawer(existing) {
           <span><strong>Patient:</strong> ${esc(existing.patient_name || existing.patient_id)} (${esc(existing.patient_id)})</span>
           <span style="display:inline-flex; align-items:center; gap:5px">
             <strong>Doctor:</strong>
-            <select name="doctor_name" class="fluent-select" style="width:auto; min-width:155px">
-              <option value="">-- Unassigned --</option>
-              ${doctorOptions.map((name) => `<option value="${esc(name)}" ${name === existing.doctor_name ? "selected" : ""}>${esc(name)}</option>`).join("")}
-            </select>
+            ${renderDoctorComboHtml({ value: existing.doctor_name || "", options: doctorOptions, style: "width:185px; min-width:155px" })}
           </span>
           <span><strong>Visit:</strong> ${esc(existing.appointment_date)} ${esc(existing.appointment_time || "")}</span>
         </div>
@@ -2606,7 +3676,11 @@ async function openDoctorCheckupDrawer(existing) {
         </div>
 
         <div class="drawer-footer" style="justify-content:space-between; flex-wrap:wrap; gap:8px">
-          <button type="button" class="btn btn-subtle" onclick="closeDrawer()">Cancel</button>
+          <div style="display:flex; gap:6px; flex-wrap:wrap">
+            <button type="button" class="btn btn-subtle" onclick="closeDrawer()">Cancel</button>
+            <button type="button" id="btnPrintCheckupReqRx" class="btn btn-outline">&#128221; Préscription demandée</button>
+            <button type="button" id="btnPrintCheckupPerm" class="btn btn-outline">&#128196; Permission Letter</button>
+          </div>
           <div style="display:flex; gap:8px; flex-wrap:wrap">
             <button type="submit" class="btn btn-outline">Save Checkup</button>
             ${
@@ -2647,6 +3721,7 @@ async function openDoctorCheckupDrawer(existing) {
 
   bindStepperClicks();
   syncNextBtn();
+  bindDoctorComboboxes();
 
   const bindOrderBuilder = () => {
     const host = document.getElementById("docOrderBuilderHost");
@@ -2778,6 +3853,33 @@ async function openDoctorCheckupDrawer(existing) {
       }
     });
   }
+  document.getElementById("btnPrintCheckupReqRx").addEventListener("click", () => {
+    const fd = new FormData(document.getElementById("apptWorkflowForm"));
+    const selectedDoc = (fd.get("doctor_name") || "").trim();
+    const notesVal = (fd.get("consultation_notes") || "").trim();
+    const orderLines = testOrders.map((o, i) => `${i + 1}- ${o.name}${o.notes ? ` (${o.notes})` : ""}`).join("\n");
+    openRequestedPrescriptionDrawer(
+      { ...existing, doctor_name: selectedDoc || existing.doctor_name },
+      {
+        diagnosis: (fd.get("diagnosis") || "").trim() || existing.diagnosis || "",
+        content: existing.requested_rx_body || notesVal || orderLines,
+        patient: detail.patient || null,
+        onBack: (updated) => openDoctorCheckupDrawer(updated || existing),
+      }
+    );
+  });
+  document.getElementById("btnPrintCheckupPerm").addEventListener("click", () => {
+    const fd = new FormData(document.getElementById("apptWorkflowForm"));
+    const selectedDoc = (fd.get("doctor_name") || "").trim();
+    openPermissionLetterDrawer(
+      { ...existing, doctor_name: selectedDoc || existing.doctor_name },
+      {
+        diagnosis: (fd.get("diagnosis") || "").trim() || existing.diagnosis || "",
+        patient: detail.patient || null,
+        onBack: (updated) => openDoctorCheckupDrawer(updated || existing),
+      }
+    );
+  });
   document.getElementById("btnSaveAndNextStage").addEventListener("click", () => submitWorkflow(true));
 }
 
