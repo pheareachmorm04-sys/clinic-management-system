@@ -613,7 +613,7 @@ function buildMedicineHistoryRows(appointments, clinicalVisits) {
     rows.push({
       date: v.visit_date || "—",
       medicine: plan,
-      regimen: "Visit Management",
+      regimen: "",
       notes: "",
       context: v.diagnosis || v.chief_complaint || "—",
       statusLabel: "Visit Rx",
@@ -635,13 +635,12 @@ function buildMedicineHistoryHtml(medicineRows) {
           (r) => `
           <div class="overview-rx-card">
             <div class="overview-rx-top">
-              <span class="overview-rx-name">${esc(r.medicine)}</span>
+              <strong style="font-size:12.5px; color:var(--blue-dark)">${esc(r.date)}</strong>
               <span class="badge ${r.statusClass}">${esc(r.statusLabel)}</span>
             </div>
-            <div class="overview-rx-meta">${esc(r.regimen)}</div>
-            <div class="overview-rx-meta">
-              <strong>${esc(r.date)}</strong>${r.context !== "—" ? ` · ${esc(r.context)}` : ""}
-            </div>
+            <div class="overview-rx-name">${esc(r.medicine)}</div>
+            ${r.regimen ? `<div class="overview-rx-meta">${esc(r.regimen)}</div>` : ""}
+            ${r.context && r.context !== "—" ? `<div class="overview-rx-meta">${esc(r.context)}</div>` : ""}
             ${r.notes ? `<div class="overview-rx-meta" style="font-style:italic">${esc(r.notes)}</div>` : ""}
           </div>
         `
