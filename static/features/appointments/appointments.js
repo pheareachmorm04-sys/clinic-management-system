@@ -983,7 +983,14 @@ async function openSkipTestToMedicine(existing) {
 
 async function openDoctorTestOrderDrawer(existing) {
   if (!existing || !existing.appointment_id) return;
-  const catalog = state.catalog?.length ? state.catalog : await api("/api/catalog").catch(() => []);
+  const [catalog, doctors] = await Promise.all([
+    state.catalog?.length ? Promise.resolve(state.catalog) : api("/api/catalog").catch(() => []),
+    api("/api/doctors").catch(() => []),
+  ]);
+  const doctorOptions = doctors.map((d) => d.full_name).filter(Boolean);
+  if (existing.doctor_name && !doctorOptions.includes(existing.doctor_name)) {
+    doctorOptions.unshift(existing.doctor_name);
+  }
   let testOrders = parseInitialTestOrders(existing);
 
   const drawerPanel = document.querySelector(".drawer-panel");
@@ -1048,7 +1055,13 @@ async function openDoctorTestOrderDrawer(existing) {
       <form id="doctorTestOrderForm" class="drawer-form">
         <div class="appt-summary-strip">
           <span><strong>Patient:</strong> ${esc(existing.patient_name || existing.patient_id)} (${esc(existing.patient_id)})</span>
-          <span><strong>Doctor:</strong> ${esc(existing.doctor_name || "Unassigned")}</span>
+          <span style="display:inline-flex; align-items:center; gap:5px">
+            <strong>Doctor:</strong>
+            <select name="doctor_name" class="fluent-select" style="width:auto; min-width:155px">
+              <option value="">-- Unassigned --</option>
+              ${doctorOptions.map((name) => `<option value="${esc(name)}" ${name === existing.doctor_name ? "selected" : ""}>${esc(name)}</option>`).join("")}
+            </select>
+          </span>
           <span><strong>Visit:</strong> ${esc(existing.appointment_date)} ${esc(existing.appointment_time || "")}</span>
         </div>
 
@@ -1145,6 +1158,7 @@ async function openDoctorTestOrderDrawer(existing) {
     }
     const fd = new FormData(document.getElementById("doctorTestOrderForm"));
     const payload = {
+      doctor_name: (fd.get("doctor_name") || "").trim(),
       diagnosis: (fd.get("diagnosis") || "").trim(),
       consultation_notes: (fd.get("consultation_notes") || "").trim(),
       test_orders: testOrders,
@@ -1180,8 +1194,9 @@ async function openDoctorTestOrderDrawer(existing) {
       return;
     }
     const fd = new FormData(document.getElementById("doctorTestOrderForm"));
+    const selectedDoc = (fd.get("doctor_name") || "").trim();
     printLabOrderSlip(
-      existing,
+      { ...existing, doctor_name: selectedDoc || existing.doctor_name },
       testOrders,
       (fd.get("diagnosis") || "").trim(),
       (fd.get("consultation_notes") || "").trim()
@@ -1197,6 +1212,7 @@ async function openDoctorTestOrderDrawer(existing) {
       const updated = await api(`/api/appointments/${encodeURIComponent(existing.appointment_id)}`, {
         method: "PUT",
         body: JSON.stringify({
+          doctor_name: (fd.get("doctor_name") || "").trim(),
           diagnosis: (fd.get("diagnosis") || "").trim(),
           consultation_notes: (fd.get("consultation_notes") || "").trim(),
           stage: "Give Medicine",
@@ -2424,11 +2440,18 @@ async function openDoctorCheckupDrawer(existing) {
   }
   let currentStage = existing.stage === "Register" ? "Meet Doctor" : (existing.stage || "Meet Doctor");
   const selectedPid = existing.patient_id;
-  const detail = await api(`/api/patients/${encodeURIComponent(selectedPid)}`).catch(() => ({
-    testResults: [],
-    medicalReports: [],
-  }));
-  const catalog = state.catalog?.length ? state.catalog : await api("/api/catalog").catch(() => []);
+  const [detail, catalog, doctors] = await Promise.all([
+    api(`/api/patients/${encodeURIComponent(selectedPid)}`).catch(() => ({
+      testResults: [],
+      medicalReports: [],
+    })),
+    state.catalog?.length ? Promise.resolve(state.catalog) : api("/api/catalog").catch(() => []),
+    api("/api/doctors").catch(() => []),
+  ]);
+  const doctorOptions = doctors.map((d) => d.full_name).filter(Boolean);
+  if (existing.doctor_name && !doctorOptions.includes(existing.doctor_name)) {
+    doctorOptions.unshift(existing.doctor_name);
+  }
   let testOrders = parseInitialTestOrders(existing);
 
   const drawerPanel = document.querySelector(".drawer-panel");
@@ -2513,7 +2536,13 @@ async function openDoctorCheckupDrawer(existing) {
 
         <div class="appt-summary-strip">
           <span><strong>Patient:</strong> ${esc(existing.patient_name || existing.patient_id)} (${esc(existing.patient_id)})</span>
-          <span><strong>Doctor:</strong> ${esc(existing.doctor_name || "Unassigned")}</span>
+          <span style="display:inline-flex; align-items:center; gap:5px">
+            <strong>Doctor:</strong>
+            <select name="doctor_name" class="fluent-select" style="width:auto; min-width:155px">
+              <option value="">-- Unassigned --</option>
+              ${doctorOptions.map((name) => `<option value="${esc(name)}" ${name === existing.doctor_name ? "selected" : ""}>${esc(name)}</option>`).join("")}
+            </select>
+          </span>
           <span><strong>Visit:</strong> ${esc(existing.appointment_date)} ${esc(existing.appointment_time || "")}</span>
         </div>
 
