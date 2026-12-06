@@ -641,12 +641,9 @@ tbody tr.clickable { cursor: pointer; }
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-height: calc(100vh - 300px);
-  min-height: 240px;
-  overflow-y: auto;
-  padding-right: 2px;
 }
 .date-tree-node {
+  flex: 0 0 auto;
   border: 1px solid var(--border-subtle);
   border-radius: 6px;
   background: #FFFFFF;
