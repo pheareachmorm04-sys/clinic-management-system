@@ -488,6 +488,71 @@ def _extract_via_gemini_vision(
         return None, f"Gemini API ({model_id}) error: {exc}"
 
 
+def _discover_groq_text_models(api_key: str, custom_model: str = "") -> List[str]:
+    """Query user's Groq account for active chat/text models so deprecated model IDs never break PDF extraction."""
+    env_model = (custom_model or os.environ.get("GROQ_TEXT_MODEL") or "").strip()
+    preferred: List[str] = [env_model] if env_model else []
+
+    fallback_candidates = [
+        "llama-3.3-70b-versatile",
+        "meta-llama/llama-4-scout-17b-16e-instruct",
+        "meta-llama/llama-4-maverick-17b-128e-instruct",
+        "qwen/qwen3-32b",
+        "openai/gpt-oss-120b",
+        "openai/gpt-oss-20b",
+        "llama-3.1-8b-instant",
+    ]
+    exclude_keywords = ("whisper", "tts", "playai", "orpheus", "guard", "safeguard", "moderation", "embed", "rerank", "audio")
+
+    try:
+        req = urllib.request.Request(
+            "https://api.groq.com/openai/v1/models",
+            method="GET",
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "User-Agent": "ClinicLab-OCR/1.0",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        live_ids = [
+            m.get("id", "")
+            for m in data.get("data", [])
+            if isinstance(m, dict)
+            and m.get("id")
+            and not any(k in m.get("id", "").lower() for k in exclude_keywords)
+        ]
+
+        def _rank(mid: str) -> int:
+            low = mid.lower()
+            if "llama-3.3-70b" in low:
+                return 0
+            if "llama-4" in low or "maverick" in low or "scout" in low:
+                return 1
+            if "qwen" in low:
+                return 2
+            if "gpt-oss" in low:
+                return 3
+            if "70b" in low or "32b" in low:
+                return 4
+            if "llama-3.1-8b" in low:
+                return 5
+            return 6
+
+        live_ids.sort(key=_rank)
+        # If user didn't explicitly pin a model, prefer live discovered models ahead of hardcoded fallbacks
+        for mid in live_ids:
+            if mid not in preferred:
+                preferred.append(mid)
+    except Exception:
+        pass
+
+    for mid in fallback_candidates:
+        if mid not in preferred:
+            preferred.append(mid)
+    return preferred
+
+
 def _extract_via_ai_text(
     raw_text: str,
     api_key: str,
@@ -525,49 +590,60 @@ def _extract_via_ai_text(
 
     if provider == "groq":
         endpoint = "https://api.groq.com/openai/v1/chat/completions"
-        model_id = (custom_model or "llama-3.3-70b-versatile").strip()
+        models_to_try = _discover_groq_text_models(clean_key, custom_model)[:6]
     elif provider == "openrouter":
         endpoint = (base_url or "https://openrouter.ai/api/v1/chat/completions").strip()
-        model_id = (custom_model or "google/gemini-2.0-flash-001").strip()
+        models_to_try = [(custom_model or "google/gemini-2.0-flash-001").strip()]
     elif provider == "openai":
         endpoint = (base_url or "https://api.openai.com/v1/chat/completions").strip()
-        model_id = (custom_model or "gpt-4o-mini").strip()
+        models_to_try = [(custom_model or "gpt-4o-mini").strip()]
     else:
         endpoint = (base_url or "https://api.openai.com/v1/chat/completions").strip()
-        model_id = (custom_model or "gpt-4o-mini").strip()
+        models_to_try = [(custom_model or "gpt-4o-mini").strip()]
 
     clean_url = endpoint.rstrip("/")
     if not clean_url.endswith("/chat/completions"):
         clean_url = f"{clean_url}/chat/completions"
 
-    payload = {
-        "model": model_id,
-        "temperature": 0.1,
-        "max_tokens": 4096,
-        "response_format": {"type": "json_object"},
-        "messages": [{"role": "user", "content": prompt}],
-    }
-    req = urllib.request.Request(
-        clean_url,
-        data=json.dumps(payload).encode("utf-8"),
-        method="POST",
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {clean_key}",
-            "User-Agent": "ClinicLab-OCR/1.0",
-        },
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            body = json.loads(resp.read().decode("utf-8"))
-        text = body["choices"][0]["message"]["content"]
-        text = re.sub(r"^```json\s*|\s*```$", "", text.strip())
-        return json.loads(text), "", f"{ai_name or provider.title()} ({model_id} · PDF Text)"
-    except urllib.error.HTTPError as exc:
-        err_body = exc.read().decode("utf-8", errors="ignore")[:240]
-        return None, f"{ai_name or provider} ({model_id}) HTTP {exc.code}: {err_body}", ""
-    except Exception as exc:
-        return None, f"{ai_name or provider} ({model_id}) error: {exc}", ""
+    last_err = ""
+    for model_id in models_to_try:
+        payload = {
+            "model": model_id,
+            "temperature": 0.1,
+            "max_tokens": 4096,
+            "response_format": {"type": "json_object"},
+            "messages": [{"role": "user", "content": prompt}],
+        }
+        req = urllib.request.Request(
+            clean_url,
+            data=json.dumps(payload).encode("utf-8"),
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {clean_key}",
+                "User-Agent": "ClinicLab-OCR/1.0",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+            text = body["choices"][0]["message"]["content"]
+            text = re.sub(r"^```json\s*|\s*```$", "", text.strip())
+            # Strip optional <think>...</think> blocks returned by reasoning models (e.g. Qwen3)
+            text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
+            text = re.sub(r"^```json\s*|\s*```$", "", text).strip()
+            return json.loads(text), "", f"{ai_name or provider.title()} ({model_id} · PDF Text)"
+        except urllib.error.HTTPError as exc:
+            err_body = exc.read().decode("utf-8", errors="ignore")[:240]
+            last_err = f"{ai_name or provider} ({model_id}) HTTP {exc.code}: {err_body}"
+            if exc.code in (400, 404):
+                continue
+            return None, last_err, ""
+        except Exception as exc:
+            last_err = f"{ai_name or provider} ({model_id}) error: {exc}"
+            continue
+
+    return None, last_err or f"No active {provider} text model found on this API key.", ""
 
 
 def _parse_date_any(text: str) -> Optional[str]:
