@@ -294,7 +294,6 @@ async function renderDashboard() {
     <div class="kpi-grid">
       ${renderKpiCard("Total Patients", m.totalPatients, "Active clinic registry")}
       ${renderKpiCard("Pending Appointments", m.pendingAppointmentsCount ?? pendingAppointments.length, "Awaiting completion", (m.pendingAppointmentsCount || 0) > 0 ? "warning" : "success")}
-      ${renderKpiCard("Total Test Results", m.totalTestResults, `${m.normalResultsCount} Normal`)}
       ${renderKpiCard("Total Medical Reports", m.totalMedicalReports, "Images & PDF attachments")}
       ${renderKpiCard("Abnormal Results", m.abnormalResultsCount, `${m.highResultsCount} High · ${m.lowResultsCount} Low · ${m.criticalResultsCount} Critical`, "danger")}
     </div>
