@@ -396,7 +396,7 @@ def _extract_via_groq_vision(file_bytes: bytes, filename: str, api_key: str, cus
     models_to_try = _discover_groq_vision_models(api_key, custom_model)
     last_err = ""
 
-    for model_id in models_to_try[:5]:
+    for model_id in models_to_try[:8]:
         payload = {
             "model": model_id,
             "temperature": 0.1,
@@ -424,10 +424,11 @@ def _extract_via_groq_vision(file_bytes: bytes, filename: str, api_key: str, cus
             },
         )
         try:
-            with urllib.request.urlopen(req, timeout=35) as resp:
+            with urllib.request.urlopen(req, timeout=45) as resp:
                 body = json.loads(resp.read().decode("utf-8"))
             text = body["choices"][0]["message"]["content"]
-            text = re.sub(r"^```json\s*|\s*```$", "", text.strip())
+            text = re.sub(r"<think>.*?</think>", "", text.strip(), flags=re.DOTALL).strip()
+            text = re.sub(r"^```json\s*|\s*```$", "", text).strip()
             return json.loads(text), "", model_id
         except urllib.error.HTTPError as exc:
             err_body = exc.read().decode("utf-8", errors="ignore")[:240]
@@ -836,7 +837,36 @@ def _extract_pdf_strings_from_segment(seg: str) -> List[str]:
 
 
 def _extract_pdf_text_stdlib(file_bytes: bytes) -> str:
-    """Zero-dependency multi-page PDF text extractor supporting uncompressed & FlateDecode streams."""
+    """Multi-page PDF text extractor (uses pdftotext -layout when installed, else pure-Python zlib stream decoder)."""
+    pdftotext = shutil.which("pdftotext")
+    if pdftotext:
+        tmp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tf:
+                tf.write(file_bytes)
+                tmp_path = tf.name
+            proc = subprocess.run(
+                [pdftotext, "-layout", tmp_path, "-"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=30,
+            )
+            if proc.returncode == 0 and proc.stdout and proc.stdout.strip():
+                # Collapse long dot leaders (e.g. "WBC .......... : 4.3") so AI text tokens stay compact
+                cleaned = re.sub(r"\.{4,}", " ", proc.stdout)
+                cleaned = re.sub(r"[ \t]{3,}", "  ", cleaned)
+                return cleaned.strip()
+        except Exception:
+            pass
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                except Exception:
+                    pass
+
     lines: List[str] = []
     stream_re = re.compile(rb"stream\r?\n(.*?)\r?\nendstream", re.DOTALL)
 
@@ -865,7 +895,7 @@ def _extract_pdf_text_stdlib(file_bytes: bytes) -> str:
             if joined:
                 lines.append(joined)
 
-    return "\n".join(lines)
+    return re.sub(r"\.{4,}", " ", "\n".join(lines))
 
 
 def _reconstruct_ocr_rows(words: List[Dict[str, Any]]) -> str:
@@ -886,7 +916,7 @@ def _reconstruct_ocr_rows(words: List[Dict[str, Any]]) -> str:
     for r in rows:
         r.sort(key=lambda w: float(w.get("x", 0)))
         lines.append(" ".join(str(w.get("t", "")) for w in r))
-    return "\n".join(lines)
+    return re.sub(r"\.{4,}", " ", "\n".join(lines))
 
 
 def _extract_via_windows_ocr(file_bytes: bytes, filename: str) -> str:
