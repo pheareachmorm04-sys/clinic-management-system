@@ -70,6 +70,12 @@ function esc(val) {
     .replaceAll('"', "&quot;");
 }
 
+// Doctor names may already start with "Dr." — normalize to a single "Dr. Name".
+function fmtDoctor(name) {
+  const clean = String(name || "").trim().replace(/^(dr\.?\s+)+/i, "");
+  return clean ? `Dr. ${clean}` : "";
+}
+
 const CHRONIC_CONDITION_SUGGESTIONS = [
   "Type 2 Diabetes",
   "Hypertension",
@@ -357,7 +363,6 @@ async function renderCurrentScreen() {
 // ============================================================================
 async function initApp() {
   DataTable.init({ state, api, notify });
-  await loadBranding();
   const accountTrigger = document.getElementById("userAccountTrigger");
   const accountPopover = document.getElementById("accountPopover");
   if (accountTrigger && accountPopover) {
@@ -433,13 +438,20 @@ async function initApp() {
     document.getElementById("loginTogglePw").textContent = show ? "Hide" : "Show";
   });
 
-  await bootApp();
+  await Promise.all([loadBranding(), bootApp()]);
 }
 
 // ============================================================================
 // AUTHENTICATION: LOGIN / LOGOUT / SESSION BOOT
 // ============================================================================
+function hideBootLoader() {
+  document.body.classList.remove("booting");
+  const loader = document.getElementById("appBootLoader");
+  if (loader) loader.classList.add("hidden");
+}
+
 function showLogin(message = "") {
+  hideBootLoader();
   closeModal();
   closeDrawer();
   closeAccountPopover();
@@ -450,10 +462,21 @@ function showLogin(message = "") {
   err.classList.toggle("hidden", !message);
   const pw = document.getElementById("loginPassword");
   pw.value = "";
-  setTimeout(() => document.getElementById("loginUsername").focus(), 0);
+  const userEl = document.getElementById("loginUsername");
+  const remEl = document.getElementById("loginRemember");
+  const savedUser = localStorage.getItem("clinic_remember_username") || "";
+  if (savedUser) {
+    userEl.value = savedUser;
+    if (remEl) remEl.checked = true;
+    setTimeout(() => pw.focus(), 0);
+  } else {
+    if (remEl) remEl.checked = false;
+    setTimeout(() => userEl.focus(), 0);
+  }
 }
 
 function hideLogin() {
+  hideBootLoader();
   document.body.classList.remove("logged-out");
   document.getElementById("loginScreen").classList.add("hidden");
 }
@@ -465,7 +488,6 @@ async function bootApp() {
     showLogin();
     return;
   }
-  hideLogin();
   state.role = state.caps.role;
   state.activeUsername = state.caps.user.username;
   state.columnPrefs = state.caps.columnPrefs || {};
@@ -476,13 +498,17 @@ async function bootApp() {
   state.selectedPatientId = route.patientId;
   syncActiveNavItem();
 
-  [state.catalog, state.users, state.roles] = await Promise.all([
-    api("/api/catalog"),
-    api("/api/users"),
-    api("/api/roles"),
-  ]);
-  renderRoleSwitcher();
-  applyRoleVisibility();
+  try {
+    [state.catalog, state.users, state.roles] = await Promise.all([
+      api("/api/catalog"),
+      api("/api/users"),
+      api("/api/roles"),
+    ]);
+    renderRoleSwitcher();
+    applyRoleVisibility();
+  } finally {
+    hideLogin();
+  }
   await renderCurrentScreen();
 }
 
@@ -497,12 +523,18 @@ async function submitLogin(e) {
   const btn = document.getElementById("loginSubmit");
   const username = document.getElementById("loginUsername").value.trim();
   const password = document.getElementById("loginPassword").value;
+  const remember = Boolean(document.getElementById("loginRemember")?.checked);
   const err = document.getElementById("loginError");
   err.classList.add("hidden");
   btn.disabled = true;
   btn.textContent = "Signing in...";
   try {
-    await api("/api/login", { method: "POST", body: JSON.stringify({ username, password }) });
+    await api("/api/login", { method: "POST", body: JSON.stringify({ username, password, remember }) });
+    if (remember) {
+      localStorage.setItem("clinic_remember_username", username);
+    } else {
+      localStorage.removeItem("clinic_remember_username");
+    }
     await bootApp();
     notify(`Welcome, ${state.caps.user.full_name}`);
   } catch (ex) {

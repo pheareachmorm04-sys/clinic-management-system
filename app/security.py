@@ -6,6 +6,7 @@ import secrets
 
 PBKDF2_ITERATIONS = 200_000
 SESSION_TTL_HOURS = 12
+REMEMBER_SESSION_TTL_DAYS = 30
 MIN_PASSWORD_LENGTH = 6
 
 # Initial demo passwords for the seeded accounts (change them in Settings > User).

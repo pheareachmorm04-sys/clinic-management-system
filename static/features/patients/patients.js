@@ -250,46 +250,405 @@ async function renderPatientDetail() {
 
   const tabBox = document.getElementById("detailTabContent");
   if (state.detailTab === "overview") {
+    const appointments = data.appointments || [];
+    const comparisonRows = buildTestComparisonRows(testResults);
+    const medicineRows = buildMedicineHistoryRows(appointments, clinicalVisits);
+    const abnormalCount = comparisonRows.filter((r) => r.current.status && r.current.status !== "Normal").length;
+    const criticalCount = comparisonRows.filter((r) => r.current.status === "Critical").length;
+
+    const labTone = criticalCount > 0 ? "tone-danger" : abnormalCount > 0 ? "tone-warn" : "tone-ok";
+    const labHeadline = comparisonRows.length
+      ? abnormalCount > 0
+        ? `${abnormalCount} Abnormal${criticalCount > 0 ? ` (${criticalCount} Critical)` : ""}`
+        : `All ${comparisonRows.length} Normal`
+      : "No Labs Yet";
+    const chronicTone = p.chronic_condition ? "tone-warn" : "tone-ok";
+
     tabBox.innerHTML = `
-      <div class="grid-2">
-        <div>
-          <h3 class="card-title" style="margin-bottom:8px">Medical History &amp; Demographics</h3>
-          <p class="muted" style="margin-bottom:12px">${esc(p.medical_history || "No medical history recorded.")}</p>
-          <p class="muted"><strong>Patient Type:</strong> ${esc(p.patient_type || "—")}</p>
-          <p class="muted"><strong>Chronic Condition:</strong> ${esc(p.chronic_condition || "None")}</p>
-          <p class="muted"><strong>Address:</strong> ${esc(p.address || "—")}</p>
-          <p class="muted"><strong>Height / Weight:</strong> ${p.height_cm || "—"} cm / ${p.weight_kg || "—"} kg</p>
+      <div class="overview-kpi-strip">
+        <div class="overview-stat-card ${chronicTone}">
+          <div class="overview-stat-label">Chronic Condition</div>
+          <div class="overview-stat-value">${esc(p.chronic_condition || "None")}</div>
+          <div class="overview-stat-sub">${esc(p.patient_type || "Home")} patient</div>
         </div>
-        <div>
-          <h3 class="card-title" style="margin-bottom:8px">Latest Test Results</h3>
-          <div class="table-wrap">
-            <table>
-              <thead><tr><th>Test</th><th>Value</th><th>Date</th><th>Status</th></tr></thead>
-              <tbody>
-                ${
-                  testResults.slice(0, 6).map((r) => `
-                    <tr>
-                      <td>${esc(r.test_name)}</td>
-                      <td><strong>${r.result_value ?? esc(r.qualitative_value || "—")}</strong> ${esc(r.unit || "")}</td>
-                      <td>${esc(r.test_date)}</td>
-                      <td>${renderStatusBadge(r.status)}</td>
-                    </tr>`).join("") || `<tr><td colspan="4" class="muted">No test results yet.</td></tr>`
-                }
-              </tbody>
-            </table>
+        <div class="overview-stat-card ${labTone}">
+          <div class="overview-stat-label">Current Lab Status</div>
+          <div class="overview-stat-value">${esc(labHeadline)}</div>
+          <div class="overview-stat-sub">${comparisonRows.length} tracked test${comparisonRows.length === 1 ? "" : "s"}</div>
+        </div>
+        <div class="overview-stat-card">
+          <div class="overview-stat-label">Medicine History</div>
+          <div class="overview-stat-value">${medicineRows.length} Prescription${medicineRows.length === 1 ? "" : "s"}</div>
+          <div class="overview-stat-sub">${appointments.length} appointment${appointments.length === 1 ? "" : "s"} · ${clinicalVisits.length} visit${clinicalVisits.length === 1 ? "" : "s"}</div>
+        </div>
+        <div class="overview-stat-card">
+          <div class="overview-stat-label">Vitals &amp; Baseline</div>
+          <div class="overview-stat-value">BMI ${esc(bmi)}${p.temperature_c != null ? ` · ${p.temperature_c}°C` : ""}</div>
+          <div class="overview-stat-sub">${p.height_cm || "—"} cm · ${p.weight_kg || "—"} kg</div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="overview-panel">
+          <div class="overview-panel-head">
+            <div class="overview-panel-title">
+              <span class="overview-title-icon">&#129658;</span>
+              <span>Patient Problem Summary</span>
+            </div>
+            ${abnormalCount > 0 ? `<span class="badge badge-High">${abnormalCount} Flag${abnormalCount === 1 ? "" : "s"}</span>` : `<span class="badge badge-Normal">Stable</span>`}
+          </div>
+          ${buildPatientProblemSummaryHtml(p, comparisonRows, clinicalVisits, appointments)}
+        </div>
+
+        <div class="overview-panel">
+          <div class="overview-panel-head">
+            <div class="overview-panel-title">
+              <span class="overview-title-icon">&#128138;</span>
+              <span>Medicine History Summary</span>
+            </div>
+            <span class="badge badge-info">${medicineRows.length}</span>
+          </div>
+          ${buildMedicineHistoryHtml(medicineRows)}
+        </div>
+      </div>
+
+      <div class="overview-panel" style="margin-top:16px">
+        <div class="overview-panel-head">
+          <div class="overview-panel-title">
+            <span class="overview-title-icon">&#129514;</span>
+            <span>Test Results Compare (Current vs Previous)</span>
+          </div>
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap">
+            ${
+              abnormalCount > 0
+                ? `<button type="button" id="btnToggleAbnormalCompare" class="btn btn-outline btn-sm">Show Abnormal Only (${abnormalCount})</button>`
+                : ""
+            }
+            <span class="badge badge-info">${comparisonRows.length} Test${comparisonRows.length === 1 ? "" : "s"}</span>
           </div>
         </div>
+        <div id="overviewCompareHost">${buildTestComparisonHtml(comparisonRows)}</div>
       </div>
 
       <h3 class="card-title" style="margin:20px 0 10px">Clinical Visits Timeline (${clinicalVisits.length})</h3>
       ${DataTable.render("visits", clinicalVisits)}
     `;
+
+    const abnToggle = document.getElementById("btnToggleAbnormalCompare");
+    if (abnToggle) {
+      let onlyAbn = false;
+      abnToggle.addEventListener("click", () => {
+        onlyAbn = !onlyAbn;
+        const rows = onlyAbn
+          ? comparisonRows.filter((r) => r.current.status && r.current.status !== "Normal")
+          : comparisonRows;
+        document.getElementById("overviewCompareHost").innerHTML = buildTestComparisonHtml(rows);
+        abnToggle.textContent = onlyAbn ? `Show All Tests (${comparisonRows.length})` : `Show Abnormal Only (${abnormalCount})`;
+      });
+    }
   } else if (state.detailTab === "results") {
     renderPatientResultsTreeTab(tabBox, p, testResults);
   } else {
     renderPatientReportsTab(tabBox, p, medicalReports);
   }
   applyAllTableColumnPrefs();
+}
+
+function buildPatientProblemSummaryHtml(patient, comparisonRows, clinicalVisits, appointments) {
+  const abnormalLatest = comparisonRows
+    .map((r) => r.current)
+    .filter((r) => r.status && r.status !== "Normal");
+
+  const problemItems = [];
+  const seenProblems = new Set();
+  const pushProblem = (date, title, meta, badgeHtml) => {
+    const cleanTitle = String(title || "").trim();
+    if (!cleanTitle) return;
+    const dedupKey = `${cleanTitle.toLowerCase()}|${date || ""}`;
+    if (seenProblems.has(dedupKey)) return;
+    seenProblems.add(dedupKey);
+    problemItems.push({ date: date || "—", title: cleanTitle, meta: meta || "", badgeHtml: badgeHtml || "" });
+  };
+
+  appointments.forEach((a) => {
+    const parts = [a.diagnosis, a.chief_complaint].filter((x) => String(x || "").trim());
+    if (parts.length) {
+      pushProblem(
+        a.appointment_date,
+        parts.join(" — "),
+        a.doctor_name ? fmtDoctor(a.doctor_name) : "",
+        `<span class="badge badge-info">${esc(a.stage || "Appointment")}</span>`
+      );
+    }
+  });
+  clinicalVisits.forEach((v) => {
+    const parts = [v.diagnosis, v.chief_complaint].filter((x) => String(x || "").trim());
+    if (parts.length) {
+      pushProblem(v.visit_date, parts.join(" — "), "", `<span class="badge badge-Normal">Visit</span>`);
+    }
+  });
+
+  const abnormalHtml = abnormalLatest.length
+    ? `<div class="overview-problem-list">
+        ${abnormalLatest
+          .map((r) => {
+            const val = r.result_value ?? r.qualitative_value ?? "—";
+            const rng = r.normal_min !== null && r.normal_max !== null ? ` · Ref: ${r.normal_min}–${r.normal_max}` : "";
+            return `
+              <div class="overview-problem-item is-abnormal">
+                <div>
+                  <strong>${esc(r.test_name)}</strong>: <strong>${esc(val)}</strong> ${esc(r.unit || "")}
+                  <div class="muted" style="font-size:11.5px">${esc(r.test_date || "—")}${esc(rng)}</div>
+                </div>
+                ${renderStatusBadge(r.status)}
+              </div>
+            `;
+          })
+          .join("")}
+      </div>`
+    : `<div class="overview-callout is-clear">&#10003; All latest lab results are within normal range.</div>`;
+
+  const clinicalProblemsHtml = problemItems.length
+    ? `<div class="overview-problem-list">
+        ${problemItems
+          .slice(0, 5)
+          .map(
+            (item) => `
+            <div class="overview-problem-item">
+              <div>
+                <strong>${esc(item.title)}</strong>
+                <div class="muted" style="font-size:11.5px">${esc(item.date)}${item.meta ? ` · ${esc(item.meta)}` : ""}</div>
+              </div>
+              ${item.badgeHtml}
+            </div>
+          `
+          )
+          .join("")}
+      </div>`
+    : `<div class="overview-empty">No diagnoses or presenting complaints recorded yet.</div>`;
+
+  return `
+    <div class="overview-subblock">
+      <div class="overview-sublabel">Chronic Condition &amp; Medical History (ATCD)</div>
+      <div class="overview-callout ${patient.chronic_condition ? "is-alert" : ""}">
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:${patient.medical_history ? "6px" : "0"}">
+          <strong>Chronic:</strong>
+          ${patient.chronic_condition ? `<span class="badge badge-Low">${esc(patient.chronic_condition)}</span>` : `<span class="muted">None recorded</span>`}
+        </div>
+        ${patient.medical_history ? `<div style="font-size:12.5px; color:var(--text-secondary)">${esc(patient.medical_history)}</div>` : ""}
+      </div>
+    </div>
+
+    <div class="overview-subblock">
+      <div class="overview-sublabel">Abnormal Lab Alerts (${abnormalLatest.length})</div>
+      ${abnormalHtml}
+    </div>
+
+    <div class="overview-subblock">
+      <div class="overview-sublabel">Diagnoses &amp; Chief Complaints</div>
+      ${clinicalProblemsHtml}
+    </div>
+
+    <div class="overview-subblock">
+      <div class="overview-sublabel">Patient Profile</div>
+      <div class="overview-chip-row">
+        <span class="overview-chip"><strong>Type:</strong> ${esc(patient.patient_type || "Home")}</span>
+        <span class="overview-chip"><strong>Blood:</strong> ${esc(patient.blood_group || "—")}</span>
+        <span class="overview-chip"><strong>Size:</strong> ${patient.height_cm || "—"} cm / ${patient.weight_kg || "—"} kg</span>
+        ${patient.temperature_c != null ? `<span class="overview-chip"><strong>Temp:</strong> ${patient.temperature_c}°C</span>` : ""}
+        ${patient.address ? `<span class="overview-chip"><strong>Address:</strong> ${esc(patient.address)}</span>` : ""}
+      </div>
+    </div>
+  `;
+}
+
+function formatTestVal(r) {
+  if (!r) return "—";
+  if (r.result_value !== null && r.result_value !== undefined) {
+    return `${r.result_value}${r.unit ? ` ${r.unit}` : ""}`;
+  }
+  return r.qualitative_value || "—";
+}
+
+function buildTestComparisonRows(testResults) {
+  const grouped = new Map();
+  testResults.forEach((r) => {
+    const key = String(r.test_name || "").trim().toLowerCase();
+    if (!key) return;
+    if (!grouped.has(key)) grouped.set(key, []);
+    grouped.get(key).push(r);
+  });
+
+  const rows = [];
+  grouped.forEach((items) => {
+    const current = items[0];
+    const previous = items.length > 1 ? items[1] : null;
+    let compareText = "First test";
+    let compareTone = "muted";
+
+    if (previous) {
+      const curNum = current.result_value;
+      const prevNum = previous.result_value;
+      if (curNum !== null && curNum !== undefined && prevNum !== null && prevNum !== undefined) {
+        const diff = Number((curNum - prevNum).toFixed(2));
+        const arrow = diff > 0 ? "↑" : diff < 0 ? "↓" : "→";
+        const sign = diff > 0 ? "+" : "";
+        const pct = prevNum !== 0 ? ` (${sign}${((diff / prevNum) * 100).toFixed(1)}%)` : "";
+        compareText = `${arrow} ${sign}${diff}${pct}`;
+        if (current.status === "Normal" && previous.status !== "Normal") {
+          compareTone = "badge badge-Normal";
+        } else if (current.status !== "Normal" && previous.status === "Normal") {
+          compareTone = "badge badge-High";
+        } else if (diff === 0) {
+          compareTone = "badge badge-info";
+        } else {
+          compareTone = "badge badge-Low";
+        }
+      } else {
+        const curQ = String(current.qualitative_value || "");
+        const prevQ = String(previous.qualitative_value || "");
+        compareText = curQ === prevQ ? "Unchanged" : `${prevQ || "—"} → ${curQ || "—"}`;
+        compareTone = curQ === prevQ ? "badge badge-info" : "badge badge-Low";
+      }
+    }
+
+    rows.push({ current, previous, compareText, compareTone });
+  });
+  return rows;
+}
+
+function buildTestComparisonHtml(comparisonRows) {
+  if (!comparisonRows.length) {
+    return `<div class="overview-empty">No test results recorded yet.</div>`;
+  }
+  return `
+    <div class="table-wrap overview-table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Test</th>
+            <th>Current Result</th>
+            <th>Previous Result</th>
+            <th>Compare / Trend</th>
+            <th>Normal Range</th>
+            <th>Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${comparisonRows
+            .map(({ current, previous, compareText, compareTone }) => {
+              const rng =
+                current.normal_min !== null && current.normal_max !== null
+                  ? `${current.normal_min} – ${current.normal_max}${current.unit ? ` ${current.unit}` : ""}`
+                  : "—";
+              const compareHtml =
+                compareTone === "muted"
+                  ? `<span class="muted">${esc(compareText)}</span>`
+                  : `<span class="${compareTone}">${esc(compareText)}</span>`;
+              return `
+                <tr>
+                  <td>
+                    <strong>${esc(current.test_name)}</strong>
+                    ${current.test_category ? `<div class="muted" style="font-size:11px">${esc(current.test_category)}</div>` : ""}
+                  </td>
+                  <td>
+                    <strong>${esc(formatTestVal(current))}</strong>
+                    <div class="muted" style="font-size:11px">${esc(current.test_date || "")}</div>
+                  </td>
+                  <td>
+                    ${previous ? `${esc(formatTestVal(previous))}<div class="muted" style="font-size:11px">${esc(previous.test_date || "")}</div>` : `<span class="muted">—</span>`}
+                  </td>
+                  <td>${compareHtml}</td>
+                  <td class="muted">${esc(rng)}</td>
+                  <td>${renderStatusBadge(current.status)}</td>
+                </tr>
+              `;
+            })
+            .join("")}
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
+function buildMedicineHistoryRows(appointments, clinicalVisits) {
+  const rows = [];
+  const coveredVisitIds = new Set();
+
+  appointments.forEach((a) => {
+    coveredVisitIds.add(`VIS-${a.appointment_id}`);
+    const meds = Array.isArray(a.medications) ? a.medications : [];
+    if (meds.length) {
+      meds.forEach((m) => {
+        const regimen = [m.dosage, m.frequency, m.days ? `${m.days}d` : "", m.qty ? `Qty ${m.qty}` : ""]
+          .filter(Boolean)
+          .join(" · ");
+        rows.push({
+          date: a.appointment_date || "—",
+          medicine: m.name || "—",
+          regimen: regimen || "Standard regimen",
+          notes: m.notes || "",
+          context: [a.diagnosis, a.doctor_name ? fmtDoctor(a.doctor_name) : ""].filter(Boolean).join(" · ") || "—",
+          statusLabel: m.dispensed ? "Given" : "Prescribed",
+          statusClass: m.dispensed ? "badge-Normal" : "badge-info",
+        });
+      });
+    } else if (String(a.prescription || "").trim()) {
+      rows.push({
+        date: a.appointment_date || "—",
+        medicine: a.prescription.trim(),
+        regimen: "Prescription note",
+        notes: "",
+        context: [a.diagnosis, a.doctor_name ? fmtDoctor(a.doctor_name) : ""].filter(Boolean).join(" · ") || "—",
+        statusLabel: a.stage === "Finish" ? "Completed" : "Prescribed",
+        statusClass: a.stage === "Finish" ? "badge-Normal" : "badge-info",
+      });
+    }
+  });
+
+  clinicalVisits.forEach((v) => {
+    if (coveredVisitIds.has(v.visit_id)) return;
+    const plan = String(v.management_plan || "").trim();
+    if (!plan) return;
+    rows.push({
+      date: v.visit_date || "—",
+      medicine: plan,
+      regimen: "Visit Management",
+      notes: "",
+      context: v.diagnosis || v.chief_complaint || "—",
+      statusLabel: "Visit Rx",
+      statusClass: "badge-info",
+    });
+  });
+
+  return rows;
+}
+
+function buildMedicineHistoryHtml(medicineRows) {
+  if (!medicineRows.length) {
+    return `<div class="overview-empty">No medicine or prescription history recorded yet.</div>`;
+  }
+  return `
+    <div class="overview-rx-list">
+      ${medicineRows
+        .map(
+          (r) => `
+          <div class="overview-rx-card">
+            <div class="overview-rx-top">
+              <span class="overview-rx-name">${esc(r.medicine)}</span>
+              <span class="badge ${r.statusClass}">${esc(r.statusLabel)}</span>
+            </div>
+            <div class="overview-rx-meta">${esc(r.regimen)}</div>
+            <div class="overview-rx-meta">
+              <strong>${esc(r.date)}</strong>${r.context !== "—" ? ` · ${esc(r.context)}` : ""}
+            </div>
+            ${r.notes ? `<div class="overview-rx-meta" style="font-style:italic">${esc(r.notes)}</div>` : ""}
+          </div>
+        `
+        )
+        .join("")}
+    </div>
+  `;
 }
 
 function renderPatientReportsTab(container, patient, medicalReports) {

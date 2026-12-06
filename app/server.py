@@ -31,7 +31,14 @@ from .r2_storage import (
     sync_all_uploads_to_r2,
     sync_db_to_r2,
 )
-from .security import MIN_PASSWORD_LENGTH, SESSION_TTL_HOURS, hash_password, new_session_token, verify_password
+from .security import (
+    MIN_PASSWORD_LENGTH,
+    REMEMBER_SESSION_TTL_DAYS,
+    SESSION_TTL_HOURS,
+    hash_password,
+    new_session_token,
+    verify_password,
+)
 
 SESSION_COOKIE = "clinic_session"
 PUBLIC_API_PATHS = {"/health", "/api/login", "/api/logout", "/api/branding", "/api/branding/logo"}
@@ -158,6 +165,7 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
         body = self._read_json()
         username = (body.get("username") or "").strip().lower()
         password = body.get("password") or ""
+        remember = bool(body.get("remember"))
         if not username or not password:
             raise ValueError("Username and password are required.")
 
@@ -188,7 +196,8 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
             _FAILED_LOGINS.pop(username, None)
             token = new_session_token()
             created = datetime.now()
-            expires = created + timedelta(hours=SESSION_TTL_HOURS)
+            ttl = timedelta(days=REMEMBER_SESSION_TTL_DAYS) if remember else timedelta(hours=SESSION_TTL_HOURS)
+            expires = created + ttl
             conn.execute("DELETE FROM sessions WHERE expires_at <= ?", (created.strftime("%Y-%m-%d %H:%M:%S"),))
             conn.execute(
                 "INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
@@ -199,14 +208,16 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
                 "full_name": user["full_name"],
                 "email": user["email"],
                 "role": user["role"],
+                "remember": remember,
             }
 
+        cookie_parts = [f"{SESSION_COOKIE}={token}", "Path=/", "HttpOnly", "SameSite=Strict"]
+        if remember:
+            cookie_parts.append(f"Max-Age={REMEMBER_SESSION_TTL_DAYS * 86400}")
         self._send_json(
             payload,
             HTTPStatus.OK,
-            extra_headers=[
-                ("Set-Cookie", f"{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={SESSION_TTL_HOURS * 3600}")
-            ],
+            extra_headers=[("Set-Cookie", "; ".join(cookie_parts))],
         )
 
     def _handle_logout(self) -> None:
@@ -611,6 +622,20 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
                 ).fetchall()
             ]
 
+            pending_appointments = [
+                self._serialize_appointment(r)
+                for r in conn.execute(
+                    """
+                    SELECT a.*, p.full_name AS patient_name, p.gender, p.phone,
+                           p.patient_type, p.chronic_condition
+                    FROM appointments a
+                    LEFT JOIN patients p ON p.patient_id = a.patient_id
+                    WHERE a.stage != 'Finish'
+                    ORDER BY a.appointment_date ASC, a.appointment_time ASC, a.id ASC
+                    """
+                ).fetchall()
+            ]
+
         self._send_json(
             {
                 "metrics": {
@@ -622,8 +647,10 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
                     "highResultsCount": status_counts["High"],
                     "lowResultsCount": status_counts["Low"],
                     "criticalResultsCount": status_counts["Critical"],
+                    "pendingAppointmentsCount": len(pending_appointments),
                 },
                 "recentReports": recent_reports,
+                "pendingAppointments": pending_appointments,
                 "charts": {
                     "resultsByMonth": by_month,
                     "topTestTypes": top_tests,
@@ -700,12 +727,20 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
                     (pid,),
                 ).fetchall()
             ]
+            appointments = [
+                self._serialize_appointment(r)
+                for r in conn.execute(
+                    "SELECT * FROM appointments WHERE patient_id = ? ORDER BY appointment_date DESC, appointment_time DESC, id DESC",
+                    (pid,),
+                ).fetchall()
+            ]
         self._send_json(
             {
                 "patient": dict(patient),
                 "testResults": results,
                 "medicalReports": reports,
                 "clinicalVisits": visits,
+                "appointments": appointments,
             }
         )
 

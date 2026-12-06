@@ -117,16 +117,20 @@ class TestDoctorResultsSystem(unittest.TestCase):
         t = threading.Thread(target=httpd.serve_forever, daemon=True)
         t.start()
 
-        def login(username: str, password: str) -> str:
+        def login(username: str, password: str, remember: bool = False) -> str:
             r = urllib.request.Request(
                 f"http://127.0.0.1:{port}/api/login",
-                data=json.dumps({"username": username, "password": password}).encode("utf-8"),
+                data=json.dumps({"username": username, "password": password, "remember": remember}).encode("utf-8"),
                 method="POST",
                 headers={"Content-Type": "application/json"},
             )
             with urllib.request.urlopen(r) as resp:
-                cookie = resp.headers.get("Set-Cookie", "").split(";")[0]
-                return cookie
+                set_cookie = resp.headers.get("Set-Cookie", "")
+                if remember:
+                    self.assertIn("Max-Age=2592000", set_cookie)
+                else:
+                    self.assertNotIn("Max-Age=", set_cookie)
+                return set_cookie.split(";")[0]
 
         def req(method: str, path: str, cookie: str = "", body: dict | None = None):
             data = json.dumps(body).encode("utf-8") if body is not None else None
@@ -153,7 +157,9 @@ class TestDoctorResultsSystem(unittest.TestCase):
                 login("admin", "WrongPassword")
             self.assertEqual(bad_pw.exception.code, 401)
 
-            admin_cookie = login("admin", "Admin@123")
+            admin_cookie = login("admin", "Admin@123", remember=True)
+            st_me_rem, _ = req("GET", "/api/me", admin_cookie)
+            self.assertEqual(st_me_rem, 200)
             doctor_cookie = login("doctor", "Doctor@123")
             nurse_cookie = login("nurse", "Nurse@123")
             lab_cookie = login("labtech", "LabTech@123")
@@ -207,6 +213,8 @@ class TestDoctorResultsSystem(unittest.TestCase):
             self.assertEqual(st_dash, 200)
             self.assertEqual(dash["metrics"]["totalPatients"], 1)
             self.assertEqual(dash["metrics"]["abnormalResultsCount"], 1)
+            self.assertIn("pendingAppointmentsCount", dash["metrics"])
+            self.assertIsInstance(dash.get("pendingAppointments"), list)
 
             st_ana, ana = req("GET", "/api/analytics?gender=Male", doctor_cookie)
             self.assertEqual(st_ana, 200)
@@ -420,6 +428,8 @@ class TestDoctorResultsSystem(unittest.TestCase):
             self.assertEqual(p_det["patient"]["address"], "Phnom Penh")
             self.assertEqual(p_det["patient"]["patient_type"], "Work")
             self.assertEqual(p_det["patient"]["chronic_condition"], "Asthma")
+            self.assertIsInstance(p_det.get("appointments"), list)
+            self.assertGreaterEqual(len(p_det["appointments"]), 1)
 
             # Workflow Builder: GET default stages, save custom stage with Role & User permissions, enforce 403/200, then reset
             st_wf, wf = req("GET", "/api/workflow/appointments", admin_cookie)

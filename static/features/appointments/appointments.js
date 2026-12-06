@@ -476,6 +476,8 @@ async function openRegisterAppointmentDrawer(existing, preselectedPatientId = ""
       closeDrawer();
       if (state.screen === "appointments") {
         await renderAppointmentsPage();
+      } else if (state.screen === "dashboard") {
+        await renderDashboard();
       } else {
         navigate("appointments");
       }
@@ -907,6 +909,8 @@ async function openDoctorTestOrderDrawer(existing) {
       closeDrawer();
       if (state.screen === "appointments") {
         await renderAppointmentsPage();
+      } else if (state.screen === "dashboard") {
+        await renderDashboard();
       } else {
         navigate("appointments");
       }
@@ -1315,6 +1319,8 @@ async function openGiveMedicineDrawer(existing) {
       closeDrawer();
       if (state.screen === "appointments") {
         await renderAppointmentsPage();
+      } else if (state.screen === "dashboard") {
+        await renderDashboard();
       } else {
         navigate("appointments");
       }
@@ -1333,6 +1339,107 @@ async function openGiveMedicineDrawer(existing) {
 // ============================================================================
 // 2C. DOCTOR DISCUSS RESULT DRAWER (Patient Returns After Test to Discuss Problem)
 // ============================================================================
+// Builds an automatic doctor-facing summary of the results received for one appointment.
+function buildAppointmentResultSummary(detail, appt) {
+  const allResults = detail?.testResults || [];
+  const reports = (detail?.medicalReports || []).filter((r) => r.appointment_id === appt.appointment_id);
+  const current = allResults.filter((r) => r.appointment_id === appt.appointment_id);
+  const fmtVal = (r) =>
+    r.result_value !== null && r.result_value !== undefined
+      ? `${r.result_value}${r.unit ? ` ${r.unit}` : ""}`
+      : r.qualitative_value || "—";
+
+  const rows = current.map((r) => {
+    const key = String(r.test_name || "").trim().toLowerCase();
+    const prev = allResults.find(
+      (x) => x.appointment_id !== appt.appointment_id && String(x.test_name || "").trim().toLowerCase() === key
+    );
+    let trend = "";
+    if (prev && r.result_value != null && prev.result_value != null) {
+      const diff = Number((r.result_value - prev.result_value).toFixed(2));
+      const arrow = diff > 0 ? "↑" : diff < 0 ? "↓" : "→";
+      trend = diff === 0 ? "unchanged vs previous" : `${arrow} ${diff > 0 ? "+" : ""}${diff} vs previous (${fmtVal(prev)}, ${prev.test_date})`;
+    } else if (prev) {
+      trend = `previous: ${fmtVal(prev)} (${prev.test_date})`;
+    }
+    let dev = "";
+    if (r.result_value != null && r.status !== "Normal") {
+      if (r.normal_max != null && r.result_value > r.normal_max) dev = `above max ${r.normal_max}`;
+      else if (r.normal_min != null && r.result_value < r.normal_min) dev = `below min ${r.normal_min}`;
+    }
+    return { r, prev, trend, dev, abnormal: r.status && r.status !== "Normal" };
+  });
+
+  const abnormal = rows.filter((x) => x.abnormal);
+  const critical = abnormal.filter((x) => x.r.status === "Critical");
+  const normalCount = rows.length - abnormal.length;
+
+  const lines = [];
+  if (!rows.length && !reports.length) {
+    lines.push("No lab results or scans received for this visit yet.");
+  } else {
+    lines.push(
+      `Results reviewed: ${rows.length} lab test(s) (${normalCount} normal, ${abnormal.length} abnormal${critical.length ? `, ${critical.length} critical` : ""})` +
+        (reports.length ? `, ${reports.length} scan/report(s).` : ".")
+    );
+    abnormal.forEach((x) => {
+      lines.push(
+        `- ${x.r.test_name}: ${fmtVal(x.r)} [${x.r.status}${x.dev ? `, ${x.dev}` : ""}]${x.trend ? ` — ${x.trend}` : ""}`
+      );
+    });
+    if (!abnormal.length && rows.length) lines.push("All lab values are within reference range.");
+    if (detail?.patient?.chronic_condition) {
+      lines.push(`Context: known chronic condition — ${detail.patient.chronic_condition}.`);
+    }
+  }
+  const text = lines.join("\n");
+
+  const tone = critical.length ? "Critical" : abnormal.length ? "High" : "Normal";
+  const headline = !rows.length && !reports.length
+    ? "No results received yet"
+    : critical.length
+    ? `${critical.length} critical finding${critical.length > 1 ? "s" : ""} need attention`
+    : abnormal.length
+    ? `${abnormal.length} abnormal finding${abnormal.length > 1 ? "s" : ""} to review`
+    : "All results normal";
+
+  const abnormalHtml = abnormal.length
+    ? `<div class="overview-problem-list" style="margin-top:8px">${abnormal
+        .map(
+          (x) => `
+        <div class="overview-problem-item is-abnormal">
+          <div>
+            <strong>${esc(x.r.test_name)}</strong>: <strong>${esc(fmtVal(x.r))}</strong>
+            <div class="muted" style="font-size:11.5px">
+              ${x.dev ? `${esc(x.dev)}` : ""}${x.dev && x.trend ? " · " : ""}${esc(x.trend)}
+            </div>
+          </div>
+          ${renderStatusBadge(x.r.status)}
+        </div>`
+        )
+        .join("")}</div>`
+    : rows.length
+    ? `<div class="overview-callout is-clear" style="margin-top:8px">&#10003; All lab values are within reference range.</div>`
+    : "";
+
+  const html = `
+    <div class="appt-section" style="border-left:4px solid ${tone === "Normal" ? "#107C10" : tone === "Critical" ? "#8B0000" : "#D13438"}">
+      <div class="appt-section-title" style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap">
+        <span>Result Summary</span>
+        <span class="badge badge-${tone}">${esc(headline)}</span>
+      </div>
+      <div style="font-size:13px">
+        <strong>${rows.length}</strong> lab test(s) · <strong>${normalCount}</strong> normal ·
+        <strong>${abnormal.length}</strong> abnormal · <strong>${reports.length}</strong> scan/report(s)
+      </div>
+      ${abnormalHtml}
+      ${detail?.patient?.chronic_condition ? `<div class="muted" style="font-size:12px; margin-top:8px">Chronic condition: <strong>${esc(detail.patient.chronic_condition)}</strong></div>` : ""}
+      ${rows.length || reports.length ? `<div style="margin-top:10px"><button type="button" class="btn btn-outline btn-sm" id="btnInsertResultSummary">Insert summary into discussion notes</button></div>` : ""}
+    </div>
+  `;
+  return { html, text };
+}
+
 async function openDiscussResultDrawer(existing) {
   if (!existing || !existing.appointment_id) return;
   const selectedPid = existing.patient_id;
@@ -1344,6 +1451,8 @@ async function openDiscussResultDrawer(existing) {
   const results = detail.testResults || [];
   const criticalCnt = results.filter((r) => r.status === "Critical").length;
   const highLowCnt = results.filter((r) => r.status === "High" || r.status === "Low").length;
+
+  const resultSummary = buildAppointmentResultSummary(detail, existing);
 
   const drawerPanel = document.querySelector(".drawer-panel");
   if (drawerPanel) drawerPanel.classList.add("drawer-wide");
@@ -1364,6 +1473,8 @@ async function openDiscussResultDrawer(existing) {
               : `<span class="badge badge-Normal">All Normal</span>`
           }
         </div>
+
+        ${resultSummary.html}
 
         <div class="appt-section">
           <div class="appt-section-title">1. Completed Lab &amp; Imaging Results</div>
@@ -1435,6 +1546,8 @@ async function openDiscussResultDrawer(existing) {
       closeDrawer();
       if (state.screen === "appointments") {
         await renderAppointmentsPage();
+      } else if (state.screen === "dashboard") {
+        await renderDashboard();
       } else {
         navigate("appointments");
       }
@@ -1447,6 +1560,20 @@ async function openDiscussResultDrawer(existing) {
     e.preventDefault();
     saveDiscussion(existing.stage || "Discuss Result");
   });
+  const insertSummaryBtn = document.getElementById("btnInsertResultSummary");
+  if (insertSummaryBtn) {
+    insertSummaryBtn.addEventListener("click", () => {
+      const ta = document.querySelector("#discussResultForm textarea[name='consultation_notes']");
+      if (!ta) return;
+      const marker = "Results reviewed:";
+      if (ta.value.includes(marker)) {
+        notify("Result summary is already in the notes.", "info");
+        return;
+      }
+      ta.value = `${resultSummary.text}${ta.value.trim() ? `\n\n${ta.value.trim()}` : ""}`;
+      notify("Result summary added to discussion notes.");
+    });
+  }
   document.getElementById("btnDiscussFinishOnly").addEventListener("click", () => saveDiscussion("Finish"));
   document.getElementById("btnDiscussToMedicine").addEventListener("click", () => saveDiscussion("Give Medicine"));
 }
@@ -1730,6 +1857,8 @@ async function openAppointmentTestingDrawer(existing) {
       closeDrawer();
       if (state.screen === "appointments") {
         await renderAppointmentsPage();
+      } else if (state.screen === "dashboard") {
+        await renderDashboard();
       } else {
         navigate("appointments");
       }
@@ -2053,6 +2182,8 @@ async function openDoctorCheckupDrawer(existing) {
       closeDrawer();
       if (state.screen === "appointments") {
         await renderAppointmentsPage();
+      } else if (state.screen === "dashboard") {
+        await renderDashboard();
       } else {
         navigate("appointments");
       }

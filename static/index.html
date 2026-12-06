@@ -5,12 +5,20 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Doctor Test Results Management System</title>
-  <link rel="stylesheet" href="/styles.css?v=78" />
+  <link rel="stylesheet" href="/styles.css?v=85" />
 </head>
 
-<body class="logged-out">
+<body class="booting">
+  <!-- Initial Session Loading Screen (shown on page load/refresh until auth check completes) -->
+  <div id="appBootLoader" class="app-boot-loader" role="status" aria-live="polite" aria-label="Loading application">
+    <div class="boot-loader-card">
+      <div class="boot-spinner" aria-hidden="true"></div>
+      <div class="boot-loader-text">Loading...</div>
+    </div>
+  </div>
+
   <!-- Login Screen Overlay -->
-  <div id="loginScreen" class="login-screen" role="main" aria-label="Sign in">
+  <div id="loginScreen" class="login-screen hidden" role="main" aria-label="Sign in">
     <div class="login-card">
       <div class="login-brand">
         <div class="brand-logo" id="loginBrandLogo" aria-hidden="true">+</div>
@@ -35,6 +43,10 @@
             <button type="button" id="loginTogglePw" class="pw-toggle-btn">Show</button>
           </div>
         </div>
+        <label class="login-remember">
+          <input type="checkbox" id="loginRemember" name="remember" />
+          <span>Remember me</span>
+        </label>
         <button type="submit" id="loginSubmit" class="btn btn-primary login-submit-btn">Sign in</button>
       </form>
     </div>
@@ -187,9 +199,9 @@
   <script src="/modules/dataTable.js?v=41"></script>
 
   <!-- Feature Modules -->
-  <script src="/features/dashboard/dashboard.js?v=43"></script>
-  <script src="/features/patients/patients.js?v=77"></script>
-  <script src="/features/appointments/appointments.js?v=81"></script>
+  <script src="/features/dashboard/dashboard.js?v=85"></script>
+  <script src="/features/patients/patients.js?v=84"></script>
+  <script src="/features/appointments/appointments.js?v=84"></script>
   <script src="/features/test-results/testResults.js?v=69"></script>
   <script src="/features/reports/reports.js?v=66"></script>
   <script src="/features/analytics/analytics.js?v=20"></script>
@@ -202,7 +214,7 @@
   <script src="/features/settings/backup.js?v=70"></script>
 
   <!-- App Core Shell & Bootstrap -->
-  <script src="/app.js?v=73"></script>
+  <script src="/app.js?v=84"></script>
 </body>
 
 </html>
