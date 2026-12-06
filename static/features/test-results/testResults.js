@@ -22,18 +22,18 @@ async function renderTestResults() {
 
   root.innerHTML = `
     <div class="card">
-      <div class="toolbar">
+      <div class="toolbar toolbar-compact">
         <div class="search-bar">
-          <input id="resTestFilter" class="fluent-input" type="search" placeholder="Quick search across all visible columns..." value="${esc(currentQ)}" />
+          <input id="resTestFilter" class="fluent-input" type="search" placeholder="Search test results..." value="${esc(currentQ)}" />
         </div>
-        <select id="resStatusFilter" class="fluent-select" style="max-width:150px">
+        <select id="resStatusFilter" class="fluent-select" style="max-width:125px">
           <option value="">All Statuses</option>
           ${["Normal", "High", "Low", "Critical"].map((s) => `<option value="${s}" ${state.resultsFilter.status === s ? "selected" : ""}>${s}</option>`).join("")}
         </select>
-        <input id="resDateFrom" type="date" class="fluent-input" style="max-width:155px" value="${esc(state.resultsFilter.date_from)}" title="From Date" />
-        <input id="resDateTo" type="date" class="fluent-input" style="max-width:155px" value="${esc(state.resultsFilter.date_to)}" title="To Date" />
-        ${state.caps.canAutoReadResults ? `<button class="btn btn-outline" onclick="openAutoScanResultDrawer()">&#128247; Auto-Read Image / File</button>` : ""}
-        ${state.caps.canWriteResults ? `<button class="btn btn-primary" onclick="openResultModal(null, '')">+ Add Test Result</button>` : ""}
+        <input id="resDateFrom" type="date" class="fluent-input" style="max-width:132px" value="${esc(state.resultsFilter.date_from)}" title="From Date" />
+        <input id="resDateTo" type="date" class="fluent-input" style="max-width:132px" value="${esc(state.resultsFilter.date_to)}" title="To Date" />
+        ${state.caps.canAutoReadResults ? `<button class="btn btn-outline btn-sm" onclick="openAutoScanResultDrawer()">&#128247; Auto-Read</button>` : ""}
+        ${state.caps.canWriteResults ? `<button class="btn btn-primary btn-sm" onclick="openResultModal(null, '')">+ Add Test</button>` : ""}
       </div>
       <div id="resultsTableHost">${renderResultsTable(results, true)}</div>
     </div>
@@ -76,92 +76,378 @@ async function openResultModal(existing, defaultPid, defaultApptId = "") {
   const pid = existing?.patient_id || defaultPid || (patients[0]?.patient_id || "");
   const apptId = existing?.appointment_id || defaultApptId || "";
 
+  if (isEdit) {
+    openDrawer(
+      `Edit Test Result (${existing.result_id})`,
+      `
+        <form id="resultForm" class="drawer-form">
+          <input type="hidden" name="appointment_id" value="${esc(apptId)}" />
+          ${apptId ? `<div class="appt-summary-strip" style="margin-bottom:4px"><span><strong>Linked Appointment:</strong> <span class="badge badge-info">${esc(apptId)}</span></span></div>` : ""}
+          <div class="form-group">
+            <label>Patient <span class="req">*</span></label>
+            <select name="patient_id" class="fluent-select" disabled required>
+              ${patients.map((p) => `<option value="${esc(p.patient_id)}" ${p.patient_id === pid ? "selected" : ""}>${esc(p.full_name)} (${esc(p.patient_id)})</option>`).join("")}
+            </select>
+          </div>
+          <div class="form-group">
+            <label>Test Name <span class="req">*</span></label>
+            <input name="test_name" id="fTestName" list="catalogList" class="fluent-input" required value="${esc(existing?.test_name || "")}" placeholder="Select or type test..." />
+            <datalist id="catalogList">
+              ${state.catalog.map((c) => `<option value="${esc(c.test_name)}"></option>`).join("")}
+            </datalist>
+          </div>
+          <div class="form-grid">
+            <div class="form-group">
+              <label>Result Value</label>
+              <input name="result_value" id="fVal" type="number" step="0.01" class="fluent-input" value="${esc(existing?.result_value ?? "")}" />
+            </div>
+            <div class="form-group">
+              <label>Unit</label>
+              <input name="unit" id="fUnit" class="fluent-input" value="${esc(existing?.unit || "")}" />
+            </div>
+            <div class="form-group">
+              <label>Normal Min</label>
+              <input name="normal_min" id="fMin" type="number" step="0.01" class="fluent-input" value="${esc(existing?.normal_min ?? "")}" />
+            </div>
+            <div class="form-group">
+              <label>Normal Max</label>
+              <input name="normal_max" id="fMax" type="number" step="0.01" class="fluent-input" value="${esc(existing?.normal_max ?? "")}" />
+            </div>
+            <div class="form-group">
+              <label>Test Date <span class="req">*</span></label>
+              <input name="test_date" type="date" class="fluent-input" required value="${esc(existing?.test_date || new Date().toISOString().slice(0, 10))}" />
+            </div>
+            <div class="form-group">
+              <label>Auto-Calculated Status</label>
+              <div id="liveStatusPreview" style="padding-top:6px">${renderStatusBadge(existing?.status || "Normal")}</div>
+            </div>
+          </div>
+          <div class="form-group">
+            <label>Attach Lab Result Image / PDF (Optional — stored in R2)</label>
+            <input id="fResultImage" type="file" accept=".jpg,.jpeg,.png,.pdf" class="fluent-input" />
+            ${
+              existing?.image_path
+                ? `<div style="margin-top:6px"><button type="button" class="btn btn-outline btn-sm" onclick="previewResultImage('${esc(existing.result_id)}','${esc(existing.image_path)}')">&#128444; View Current Image</button></div>`
+                : ""
+            }
+          </div>
+          <div class="drawer-footer">
+            <button type="button" class="btn btn-subtle" onclick="closeDrawer()">Cancel</button>
+            <button type="submit" class="btn btn-primary">Update Result</button>
+          </div>
+        </form>
+      `
+    );
+
+    const updatePreview = () => {
+      const st = calcClientStatus(
+        document.getElementById("fVal").value,
+        document.getElementById("fMin").value,
+        document.getElementById("fMax").value
+      );
+      document.getElementById("liveStatusPreview").innerHTML = renderStatusBadge(st);
+    };
+
+    document.getElementById("fTestName").addEventListener("change", (e) => {
+      const found = state.catalog.find((c) => c.test_name.toLowerCase() === e.target.value.toLowerCase());
+      if (found) {
+        document.getElementById("fUnit").value = found.default_unit || "";
+        document.getElementById("fMin").value = found.normal_min ?? "";
+        document.getElementById("fMax").value = found.normal_max ?? "";
+        updatePreview();
+      }
+    });
+    ["fVal", "fMin", "fMax"].forEach((id) => document.getElementById(id).addEventListener("input", updatePreview));
+
+    document.getElementById("resultForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const payload = Object.fromEntries(new FormData(e.target).entries());
+      try {
+        const imgInput = document.getElementById("fResultImage");
+        if (imgInput && imgInput.files && imgInput.files[0]) {
+          let imgFile = imgInput.files[0];
+          if (typeof compressImageIfNeeded === "function") {
+            imgFile = await compressImageIfNeeded(imgFile, { maxDim: 1800, quality: 0.85, minBytes: 800 * 1024 });
+          }
+          const upFd = new FormData();
+          upFd.append("file", imgFile, imgFile.name);
+          const upRes = await api("/api/results/upload-image", { method: "POST", body: upFd });
+          payload.image_path = upRes.image_path;
+        }
+        await api(`/api/results/${encodeURIComponent(existing.result_id)}`, { method: "PUT", body: JSON.stringify(payload) });
+        notify("Test result updated.");
+        closeDrawer();
+        if (typeof resumeAppointmentDrawerIfPending === "function" && resumeAppointmentDrawerIfPending()) return;
+        renderCurrentScreen();
+      } catch (err) {
+        notify(err.message, "error");
+      }
+    });
+    return;
+  }
+
+  // Multi-row Add New Test Results Drawer — preloaded with all default catalog tests
+  const drawerPanel = document.querySelector(".drawer-panel");
+  if (drawerPanel) drawerPanel.classList.add("drawer-wide");
+
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const catalogList = Array.isArray(state.catalog) && state.catalog.length ? state.catalog : [];
+  const categories = Array.from(new Set(catalogList.map((c) => c.category || "Other"))).sort();
+  const rows = catalogList.length
+    ? catalogList.map((c) => ({
+        testName: c.test_name || "",
+        category: c.category || "Other",
+        value: "",
+        unit: c.default_unit || "",
+        normalMin: c.normal_min ?? "",
+        normalMax: c.normal_max ?? "",
+        isCustom: false,
+      }))
+    : [{ testName: "", category: "Other", value: "", unit: "", normalMin: "", normalMax: "", isCustom: true }];
+
+  let filterText = "";
+  let filterCat = "";
+  let showFilledOnly = false;
+
   openDrawer(
-    isEdit ? `Edit Test Result (${existing.result_id})` : (apptId ? `Add Test Result (${apptId})` : "Add New Test Result"),
+    apptId ? `Add Test Results (${apptId})` : "Add New Test Results",
     `
       <form id="resultForm" class="drawer-form">
         <input type="hidden" name="appointment_id" value="${esc(apptId)}" />
         ${apptId ? `<div class="appt-summary-strip" style="margin-bottom:4px"><span><strong>Linked Appointment:</strong> <span class="badge badge-info">${esc(apptId)}</span></span></div>` : ""}
-        <div class="form-group">
-          <label>Patient <span class="req">*</span></label>
-          <select name="patient_id" class="fluent-select" ${isEdit ? "disabled" : ""} required>
-            ${patients.map((p) => `<option value="${esc(p.patient_id)}" ${p.patient_id === pid ? "selected" : ""}>${esc(p.full_name)} (${esc(p.patient_id)})</option>`).join("")}
-          </select>
-        </div>
-        <div class="form-group">
-          <label>Test Name <span class="req">*</span></label>
-          <input name="test_name" id="fTestName" list="catalogList" class="fluent-input" required value="${esc(existing?.test_name || "")}" placeholder="Select or type test..." />
-          <datalist id="catalogList">
-            ${state.catalog.map((c) => `<option value="${esc(c.test_name)}"></option>`).join("")}
-          </datalist>
-        </div>
         <div class="form-grid">
           <div class="form-group">
-            <label>Result Value</label>
-            <input name="result_value" id="fVal" type="number" step="0.01" class="fluent-input" value="${esc(existing?.result_value ?? "")}" />
-          </div>
-          <div class="form-group">
-            <label>Unit</label>
-            <input name="unit" id="fUnit" class="fluent-input" value="${esc(existing?.unit || "")}" />
-          </div>
-          <div class="form-group">
-            <label>Normal Min</label>
-            <input name="normal_min" id="fMin" type="number" step="0.01" class="fluent-input" value="${esc(existing?.normal_min ?? "")}" />
-          </div>
-          <div class="form-group">
-            <label>Normal Max</label>
-            <input name="normal_max" id="fMax" type="number" step="0.01" class="fluent-input" value="${esc(existing?.normal_max ?? "")}" />
+            <label>Patient <span class="req">*</span></label>
+            <select name="patient_id" id="multiResPatient" class="fluent-select" required>
+              ${patients.map((p) => `<option value="${esc(p.patient_id)}" ${p.patient_id === pid ? "selected" : ""}>${esc(p.full_name)} (${esc(p.patient_id)})</option>`).join("")}
+            </select>
           </div>
           <div class="form-group">
             <label>Test Date <span class="req">*</span></label>
-            <input name="test_date" type="date" class="fluent-input" required value="${esc(existing?.test_date || new Date().toISOString().slice(0, 10))}" />
-          </div>
-          <div class="form-group">
-            <label>Auto-Calculated Status</label>
-            <div id="liveStatusPreview" style="padding-top:6px">${renderStatusBadge(existing?.status || "Normal")}</div>
+            <input name="test_date" id="multiResDate" type="date" class="fluent-input" required value="${todayStr}" />
           </div>
         </div>
+
+        <datalist id="catalogList">
+          ${catalogList.map((c) => `<option value="${esc(c.test_name)}"></option>`).join("")}
+        </datalist>
+
+        <div class="toolbar" style="margin-bottom:8px">
+          <div class="search-bar">
+            <input id="multiResSearch" type="search" class="fluent-input" placeholder="Search default tests (e.g. WBC, Glucose, AST)..." />
+          </div>
+          <select id="multiResCatFilter" class="fluent-select" style="max-width:175px">
+            <option value="">All Categories</option>
+            ${categories.map((cat) => `<option value="${esc(cat)}">${esc(cat)}</option>`).join("")}
+          </select>
+          <button type="button" id="btnToggleFilledOnly" class="btn btn-subtle btn-sm">Filled (0)</button>
+          <button type="button" id="btnAddMultiResRow" class="btn btn-outline btn-sm">+ Custom Test</button>
+        </div>
+
+        <div class="table-wrap overview-table-wrap" style="max-height:380px">
+          <table class="scan-edit-table">
+            <thead>
+              <tr>
+                <th>Test Name</th>
+                <th>Value</th>
+                <th>Unit</th>
+                <th>Min</th>
+                <th>Max</th>
+                <th>Status</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="multiResRowsBody"></tbody>
+          </table>
+        </div>
+
         <div class="form-group">
-          <label>Attach Lab Result Image / PDF (Optional — stored in R2)</label>
+          <label>Attach Lab Result Image / PDF (Optional — applies to saved rows, stored in R2)</label>
           <input id="fResultImage" type="file" accept=".jpg,.jpeg,.png,.pdf" class="fluent-input" />
-          ${
-            existing?.image_path
-              ? `<div style="margin-top:6px"><button type="button" class="btn btn-outline btn-sm" onclick="previewResultImage('${esc(existing.result_id)}','${esc(existing.image_path)}')">&#128444; View Current Image</button></div>`
-              : ""
-          }
         </div>
+
         <div class="drawer-footer">
           <button type="button" class="btn btn-subtle" onclick="closeDrawer()">Cancel</button>
-          <button type="submit" class="btn btn-primary">${isEdit ? "Update Result" : "Save Result"}</button>
+          <button type="submit" id="btnSaveMultiResults" class="btn btn-primary">Save 0 Results</button>
         </div>
       </form>
     `
   );
 
-  const updatePreview = () => {
-    const st = calcClientStatus(
-      document.getElementById("fVal").value,
-      document.getElementById("fMin").value,
-      document.getElementById("fMax").value
-    );
-    document.getElementById("liveStatusPreview").innerHTML = renderStatusBadge(st);
+  const getFilledCount = () => rows.filter((r) => r.testName.trim() && String(r.value ?? "").trim() !== "").length;
+
+  const updateSummaryButtons = () => {
+    const filledCnt = getFilledCount();
+    const saveBtn = document.getElementById("btnSaveMultiResults");
+    if (saveBtn) saveBtn.textContent = filledCnt === 1 ? "Save 1 Result" : `Save ${filledCnt} Results`;
+    const filledBtn = document.getElementById("btnToggleFilledOnly");
+    if (filledBtn) {
+      filledBtn.textContent = showFilledOnly ? `Showing Filled (${filledCnt})` : `Filled (${filledCnt})`;
+      filledBtn.classList.toggle("btn-primary", showFilledOnly);
+      filledBtn.classList.toggle("btn-subtle", !showFilledOnly);
+    }
   };
 
-  document.getElementById("fTestName").addEventListener("change", (e) => {
-    const found = state.catalog.find((c) => c.test_name.toLowerCase() === e.target.value.toLowerCase());
-    if (found) {
-      document.getElementById("fUnit").value = found.default_unit || "";
-      document.getElementById("fMin").value = found.normal_min ?? "";
-      document.getElementById("fMax").value = found.normal_max ?? "";
-      updatePreview();
+  const renderRows = (focusFirstCustom = false) => {
+    const tbody = document.getElementById("multiResRowsBody");
+    const q = filterText.trim().toLowerCase();
+    const visibleIndexes = [];
+    rows.forEach((r, idx) => {
+      const hasVal = String(r.value ?? "").trim() !== "";
+      if (showFilledOnly && !hasVal) return;
+      if (filterCat && (r.category || "Other") !== filterCat) return;
+      if (q && !r.testName.toLowerCase().includes(q) && !(r.category || "").toLowerCase().includes(q)) return;
+      visibleIndexes.push(idx);
+    });
+
+    updateSummaryButtons();
+
+    if (!visibleIndexes.length) {
+      tbody.innerHTML = `<tr><td colspan="7" class="muted" style="text-align:center; padding:16px">No matching tests. Clear the filter or click "+ Custom Test".</td></tr>`;
+      return;
     }
+
+    tbody.innerHTML = visibleIndexes
+      .map((idx) => {
+        const r = rows[idx];
+        const rawVal = String(r.value ?? "").trim();
+        const hasVal = rawVal !== "";
+        const isNum = hasVal && !Number.isNaN(Number(rawVal));
+        const stHtml = hasVal
+          ? renderStatusBadge(isNum ? calcClientStatus(rawVal, r.normalMin, r.normalMax) : "Normal")
+          : `<span class="muted">—</span>`;
+        return `
+          <tr class="${hasVal ? "multi-res-filled" : ""}" data-row-idx="${idx}">
+            <td>
+              ${
+                r.isCustom
+                  ? `<input class="fluent-input scan-cell multi-res-cell" style="min-width:150px" list="catalogList"
+                            data-idx="${idx}" data-field="testName" value="${esc(r.testName)}" placeholder="Enter test name..." />`
+                  : `<div><strong>${esc(r.testName)}</strong><div class="muted" style="font-size:10.5px">${esc(r.category || "")}</div></div>`
+              }
+            </td>
+            <td>
+              <input class="fluent-input scan-cell multi-res-cell" style="width:86px" inputmode="decimal"
+                     data-idx="${idx}" data-field="value" value="${esc(r.value)}" placeholder="Enter..." />
+            </td>
+            <td>
+              <input class="fluent-input scan-cell multi-res-cell" style="width:76px"
+                     data-idx="${idx}" data-field="unit" value="${esc(r.unit)}" placeholder="Unit" />
+            </td>
+            <td>
+              <input class="fluent-input scan-cell multi-res-cell" style="width:66px" type="number" step="0.01"
+                     data-idx="${idx}" data-field="normalMin" value="${esc(r.normalMin)}" />
+            </td>
+            <td>
+              <input class="fluent-input scan-cell multi-res-cell" style="width:66px" type="number" step="0.01"
+                     data-idx="${idx}" data-field="normalMax" value="${esc(r.normalMax)}" />
+            </td>
+            <td data-status-cell="${idx}">${stHtml}</td>
+            <td>
+              ${r.isCustom ? `<button type="button" class="icon-btn" style="color:#D13438; font-size:16px" data-rm-multi="${idx}" title="Remove custom row">&times;</button>` : ""}
+            </td>
+          </tr>
+        `;
+      })
+      .join("");
+
+    tbody.querySelectorAll(".multi-res-cell").forEach((inp) => {
+      const syncField = (e, autoFillCatalog) => {
+        const i = Number(e.target.dataset.idx);
+        const f = e.target.dataset.field;
+        rows[i][f] = e.target.value;
+        if (autoFillCatalog && f === "testName") {
+          const found = catalogList.find((c) => c.test_name.toLowerCase() === e.target.value.trim().toLowerCase());
+          if (found) {
+            rows[i].unit = found.default_unit || "";
+            rows[i].normalMin = found.normal_min ?? "";
+            rows[i].normalMax = found.normal_max ?? "";
+            renderRows(false);
+            return;
+          }
+        }
+        const rawVal = String(rows[i].value ?? "").trim();
+        const hasVal = rawVal !== "";
+        const tr = tbody.querySelector(`tr[data-row-idx="${i}"]`);
+        if (tr) tr.classList.toggle("multi-res-filled", hasVal);
+        const stCell = tbody.querySelector(`[data-status-cell="${i}"]`);
+        if (stCell) {
+          const isNum = hasVal && !Number.isNaN(Number(rawVal));
+          stCell.innerHTML = hasVal
+            ? renderStatusBadge(isNum ? calcClientStatus(rawVal, rows[i].normalMin, rows[i].normalMax) : "Normal")
+            : `<span class="muted">—</span>`;
+        }
+        updateSummaryButtons();
+      };
+      inp.addEventListener("input", (e) => syncField(e, false));
+      inp.addEventListener("change", (e) => syncField(e, true));
+    });
+
+    tbody.querySelectorAll("[data-rm-multi]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        rows.splice(Number(btn.dataset.rmMulti), 1);
+        renderRows(false);
+      });
+    });
+
+    if (focusFirstCustom) {
+      const firstInp = tbody.querySelector('input[data-field="testName"]');
+      if (firstInp) firstInp.focus();
+    }
+  };
+
+  renderRows(false);
+
+  document.getElementById("multiResSearch").addEventListener("input", (e) => {
+    filterText = e.target.value;
+    renderRows(false);
   });
-  ["fVal", "fMin", "fMax"].forEach((id) => document.getElementById(id).addEventListener("input", updatePreview));
+  document.getElementById("multiResCatFilter").addEventListener("change", (e) => {
+    filterCat = e.target.value;
+    renderRows(false);
+  });
+  document.getElementById("btnToggleFilledOnly").addEventListener("click", () => {
+    showFilledOnly = !showFilledOnly;
+    renderRows(false);
+  });
+  document.getElementById("btnAddMultiResRow").addEventListener("click", () => {
+    filterText = "";
+    filterCat = "";
+    showFilledOnly = false;
+    document.getElementById("multiResSearch").value = "";
+    document.getElementById("multiResCatFilter").value = "";
+    rows.unshift({ testName: "", category: "Custom", value: "", unit: "", normalMin: "", normalMax: "", isCustom: true });
+    renderRows(true);
+  });
 
   document.getElementById("resultForm").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const payload = Object.fromEntries(new FormData(e.target).entries());
+    const targetPid = document.getElementById("multiResPatient").value;
+    const testDate = document.getElementById("multiResDate").value;
+    const validItems = rows
+      .filter((r) => r.testName.trim() && String(r.value ?? "").trim() !== "")
+      .map((r) => {
+        const rawVal = String(r.value ?? "").trim();
+        const isNum = rawVal !== "" && !Number.isNaN(Number(rawVal));
+        return {
+          testName: r.testName.trim(),
+          resultValue: isNum ? Number(rawVal) : null,
+          qualitativeValue: !isNum && rawVal ? rawVal : null,
+          unit: String(r.unit || "").trim(),
+          normalMin: r.normalMin === "" || r.normalMin === null ? null : Number(r.normalMin),
+          normalMax: r.normalMax === "" || r.normalMax === null ? null : Number(r.normalMax),
+        };
+      });
+
+    if (!validItems.length) {
+      notify("Please enter a Value for at least one test before saving.", "error");
+      return;
+    }
+
+    const saveBtn = document.getElementById("btnSaveMultiResults");
+    saveBtn.disabled = true;
     try {
+      let savedImgPath = "";
       const imgInput = document.getElementById("fResultImage");
       if (imgInput && imgInput.files && imgInput.files[0]) {
         let imgFile = imgInput.files[0];
@@ -171,20 +457,28 @@ async function openResultModal(existing, defaultPid, defaultApptId = "") {
         const upFd = new FormData();
         upFd.append("file", imgFile, imgFile.name);
         const upRes = await api("/api/results/upload-image", { method: "POST", body: upFd });
-        payload.image_path = upRes.image_path;
+        savedImgPath = upRes.image_path || "";
       }
-      if (isEdit) {
-        await api(`/api/results/${encodeURIComponent(existing.result_id)}`, { method: "PUT", body: JSON.stringify(payload) });
-        notify("Test result updated.");
-      } else {
-        await api("/api/results", { method: "POST", body: JSON.stringify(payload) });
-        notify("Test result saved with automatic status.");
-      }
+
+      const res = await api("/api/results/batch", {
+        method: "POST",
+        body: JSON.stringify({
+          patient_id: targetPid,
+          appointment_id: apptId,
+          image_path: savedImgPath,
+          test_date: testDate,
+          items: validItems,
+          source: "Manual",
+        }),
+      });
+      notify(`Saved ${res.savedCount} test result(s) with automatic status.`);
       closeDrawer();
       if (typeof resumeAppointmentDrawerIfPending === "function" && resumeAppointmentDrawerIfPending()) return;
       renderCurrentScreen();
     } catch (err) {
       notify(err.message, "error");
+    } finally {
+      saveBtn.disabled = false;
     }
   });
 }
@@ -227,7 +521,7 @@ async function openAutoScanResultDrawer(defaultPid = "", defaultApptId = "") {
             </div>
           </div>
           <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-top:10px; flex-wrap:wrap">
-            <span id="scanEngineBadge" class="muted" style="font-size:12px">Engine: Auto (Groq Vision / Gemini Vision / Windows OCR)</span>
+            <span id="scanEngineBadge" class="muted" style="font-size:12px">Engine: Auto (AI Vision / Windows &amp; macOS OCR / Multi-Page PDF)</span>
             <button type="submit" id="btnRunAutoScan" class="btn btn-primary btn-sm">&#9889; Auto-Extract Results</button>
           </div>
         </form>

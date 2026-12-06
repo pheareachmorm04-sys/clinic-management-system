@@ -41,13 +41,16 @@ from .security import (
 )
 
 SESSION_COOKIE = "clinic_session"
-PUBLIC_API_PATHS = {"/health", "/api/login", "/api/logout", "/api/branding", "/api/branding/logo"}
+PUBLIC_API_PATHS = {"/health", "/api/login", "/api/logout", "/api/branding", "/api/branding/logo", "/api/branding/header-logo"}
 DEFAULT_BRANDING = {
     "brand_name": "ClinicLab",
     "brand_subtitle": "Test Results System",
     "logo_text": "+",
     "primary_color": "#0078D4",
     "logo_file": "",
+    "report_print_name": "",
+    "print_header_logo_file": "",
+    "print_header_logo_reports": "ordonnance,lab_order,visit_report",
 }
 ALLOWED_LOGO_EXTENSIONS = {".png", ".jpg", ".jpeg", ".svg", ".webp"}
 MAX_FAILED_LOGINS = 5
@@ -289,7 +292,9 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
             elif path == "/api/branding":
                 self._send_json(self._get_branding())
             elif path == "/api/branding/logo":
-                self._handle_get_branding_logo()
+                self._handle_get_branding_logo("logo_file")
+            elif path == "/api/branding/header-logo":
+                self._handle_get_branding_logo("print_header_logo_file")
             elif path == "/api/me":
                 user = self._current_user()
                 caps = get_role_capabilities(user["role"], self.db_path)
@@ -432,7 +437,9 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
                     return
                 self._handle_create_role()
             elif path == "/api/branding/logo":
-                self._handle_upload_branding_logo()
+                self._handle_upload_branding_logo("logo_file", "brand_logo_")
+            elif path == "/api/branding/header-logo":
+                self._handle_upload_branding_logo("print_header_logo_file", "print_header_")
             elif path == "/api/ai-providers":
                 if not self._require("api_keys:write"):
                     return
@@ -2470,6 +2477,11 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
                 except Exception:
                     pass
         cfg["logo_url"] = f"/api/branding/logo?v={cfg['logo_file']}" if cfg.get("logo_file") else ""
+        cfg["print_header_logo_url"] = (
+            f"/api/branding/header-logo?v={cfg['print_header_logo_file']}"
+            if cfg.get("print_header_logo_file")
+            else ""
+        )
         return cfg
 
     def _save_branding_dict(self, cfg: Dict[str, Any]) -> Dict[str, Any]:
@@ -2485,7 +2497,27 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
                 (json.dumps(clean), now),
             )
         clean["logo_url"] = f"/api/branding/logo?v={clean['logo_file']}" if clean.get("logo_file") else ""
+        clean["print_header_logo_url"] = (
+            f"/api/branding/header-logo?v={clean['print_header_logo_file']}"
+            if clean.get("print_header_logo_file")
+            else ""
+        )
         return clean
+
+    def _delete_branding_upload(self, file_ref: str) -> None:
+        if not file_ref:
+            return
+        rel = str(file_ref).lstrip("/")
+        r2_key = rel if rel.startswith("uploads/") else f"uploads/{rel}"
+        local_name = rel[len("uploads/"):] if rel.startswith("uploads/") else rel
+        if is_r2_configured():
+            try:
+                r2_delete(r2_key)
+            except Exception:
+                pass
+        old = UPLOAD_DIR / local_name
+        if old.exists():
+            old.unlink()
 
     def _handle_save_branding(self) -> None:
         body = self._read_json()
@@ -2494,6 +2526,14 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
         brand_subtitle = (body.get("brand_subtitle", cur["brand_subtitle"]) or "").strip()
         logo_text = (body.get("logo_text", cur["logo_text"]) or "+").strip()[:4]
         primary_color = (body.get("primary_color", cur["primary_color"]) or "#0078D4").strip()
+        report_print_name = (body.get("report_print_name", cur.get("report_print_name", "")) or "").strip()
+        allowed_report_keys = ("ordonnance", "lab_order", "visit_report")
+        raw_reports = body.get("print_header_logo_reports", cur.get("print_header_logo_reports", "ordonnance,lab_order,visit_report"))
+        if isinstance(raw_reports, list):
+            report_list = [str(x).strip() for x in raw_reports if str(x).strip() in allowed_report_keys]
+        else:
+            report_list = [x.strip() for x in str(raw_reports or "").split(",") if x.strip() in allowed_report_keys]
+        print_header_logo_reports = ",".join(dict.fromkeys(report_list))
 
         if not brand_name:
             raise ValueError("Brand name is required.")
@@ -2502,19 +2542,13 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
 
         logo_file = cur.get("logo_file", "")
         if body.get("clear_logo"):
-            if logo_file:
-                rel = str(logo_file).lstrip("/")
-                r2_key = rel if rel.startswith("uploads/") else f"uploads/{rel}"
-                local_name = rel[len("uploads/"):] if rel.startswith("uploads/") else rel
-                if is_r2_configured():
-                    try:
-                        r2_delete(r2_key)
-                    except Exception:
-                        pass
-                old = UPLOAD_DIR / local_name
-                if old.exists():
-                    old.unlink()
+            self._delete_branding_upload(logo_file)
             logo_file = ""
+
+        print_header_logo_file = cur.get("print_header_logo_file", "")
+        if body.get("clear_print_header_logo"):
+            self._delete_branding_upload(print_header_logo_file)
+            print_header_logo_file = ""
 
         updated = self._save_branding_dict(
             {
@@ -2523,11 +2557,14 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
                 "logo_text": logo_text or "+",
                 "primary_color": primary_color,
                 "logo_file": logo_file,
+                "report_print_name": report_print_name[:120],
+                "print_header_logo_file": print_header_logo_file,
+                "print_header_logo_reports": print_header_logo_reports,
             }
         )
         self._send_json(updated)
 
-    def _handle_upload_branding_logo(self) -> None:
+    def _handle_upload_branding_logo(self, field_key: str = "logo_file", prefix: str = "brand_logo_") -> None:
         ct = self.headers.get("Content-Type", "")
         length = int(self.headers.get("Content-Length", "0"))
         if length > 5 * 1024 * 1024:
@@ -2542,35 +2579,23 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
             raise ValueError("Logo must be PNG, JPG, SVG, or WEBP.")
 
         cur = self._get_branding()
-        old_file = cur.get("logo_file", "")
-        if old_file:
-            rel_old = str(old_file).lstrip("/")
-            r2_old = rel_old if rel_old.startswith("uploads/") else f"uploads/{rel_old}"
-            local_old = rel_old[len("uploads/"):] if rel_old.startswith("uploads/") else rel_old
-            if is_r2_configured():
-                try:
-                    r2_delete(r2_old)
-                except Exception:
-                    pass
-            old_path = UPLOAD_DIR / local_old
-            if old_path.exists():
-                old_path.unlink()
+        self._delete_branding_upload(cur.get(field_key, ""))
 
-        new_name = f"brand_logo_{uuid.uuid4().hex[:8]}{ext}"
+        new_name = f"{prefix}{uuid.uuid4().hex[:8]}{ext}"
         mime_logo = mimetypes.guess_type(new_name)[0] or "image/png"
         if is_r2_configured():
             r2_key = f"uploads/{new_name}"
             r2_put_bytes(r2_key, file_bytes, content_type=mime_logo)
-            cur["logo_file"] = r2_key
+            cur[field_key] = r2_key
         else:
             (UPLOAD_DIR / new_name).write_bytes(file_bytes)
-            cur["logo_file"] = new_name
+            cur[field_key] = new_name
         updated = self._save_branding_dict(cur)
         self._send_json(updated, HTTPStatus.CREATED)
 
-    def _handle_get_branding_logo(self) -> None:
+    def _handle_get_branding_logo(self, field_key: str = "logo_file") -> None:
         cfg = self._get_branding()
-        logo_file = cfg.get("logo_file", "")
+        logo_file = cfg.get(field_key, "")
         if not logo_file:
             self._send_json({"error": "No custom logo set"}, HTTPStatus.NOT_FOUND)
             return
@@ -2636,9 +2661,10 @@ class ClinicRequestHandler(BaseHTTPRequestHandler):
                 rel = str(row["image_path"]).lstrip("/")
                 used.add(rel if rel.startswith("uploads/") else f"uploads/{rel}")
         branding = self._get_branding()
-        logo = (branding.get("logo_file") or "").strip().lstrip("/")
-        if logo:
-            used.add(logo if logo.startswith("uploads/") else f"uploads/{logo}")
+        for key in ("logo_file", "print_header_logo_file"):
+            logo = (branding.get(key) or "").strip().lstrip("/")
+            if logo:
+                used.add(logo if logo.startswith("uploads/") else f"uploads/{logo}")
         return used
 
     def _handle_r2_unused_images(self) -> None:

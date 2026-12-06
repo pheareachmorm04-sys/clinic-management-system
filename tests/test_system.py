@@ -107,6 +107,81 @@ class TestDoctorResultsSystem(unittest.TestCase):
         self.assertEqual(second_scan["extractedResults"][0]["normalMax"], 100.0)
         self.assertEqual(second_scan["extractedResults"][0]["status"], "Normal")
 
+    def test_multipage_pdf_ocr_extraction(self) -> None:
+        import zlib
+        from app.ocr_service import preview_ocr_report
+
+        pages = [
+            ["Clinic Lab Report Page 1", "Glucose: 142 mg/dL (70 - 100)", "WBC: 8.5 10^9/L (4.0 - 10.0)"],
+            ["Clinic Lab Report Page 2", "Creatinine: 1.15 mg/dL (0.7 - 1.3)", "HbA1c: 6.7 % (4.0 - 5.6)"],
+        ]
+        objs = []
+        page_ids, content_ids = [], []
+        next_id = 4
+        for _ in pages:
+            page_ids.append(next_id)
+            next_id += 1
+            content_ids.append(next_id)
+            next_id += 1
+        objs.append((1, b"<< /Type /Catalog /Pages 2 0 R >>"))
+        kids = " ".join(f"{pid} 0 R" for pid in page_ids).encode()
+        objs.append((2, b"<< /Type /Pages /Kids [" + kids + b"] /Count " + str(len(pages)).encode() + b" >>"))
+        objs.append((3, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"))
+        for pid, cid, lines in zip(page_ids, content_ids, pages):
+            objs.append((
+                pid,
+                f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents {cid} 0 R >>".encode(),
+            ))
+            y = 720
+            cmds = ["BT /F1 14 Tf"]
+            for ln in lines:
+                esc_ln = ln.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+                cmds.append(f"1 0 0 1 50 {y} Tm ({esc_ln}) Tj")
+                y -= 24
+            cmds.append("ET")
+            comp = zlib.compress("\n".join(cmds).encode("latin-1"))
+            objs.append((cid, f"<< /Length {len(comp)} /Filter /FlateDecode >>\nstream\n".encode() + comp + b"\nendstream"))
+
+        out = bytearray(b"%PDF-1.4\n")
+        offsets = {}
+        for oid, body in objs:
+            offsets[oid] = len(out)
+            out.extend(f"{oid} 0 obj\n".encode() + body + b"\nendobj\n")
+        xref = len(out)
+        out.extend(f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode())
+        for oid in range(1, len(objs) + 1):
+            out.extend(f"{offsets[oid]:010d} 00000 n \n".encode())
+        out.extend(f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode())
+
+        preview = preview_ocr_report(file_bytes=bytes(out), filename="lab_2pages.pdf", db_path=self.db_path)
+        self.assertEqual(preview["extractedCount"], 4)
+        by_name = {r["testName"]: r for r in preview["extractedResults"]}
+        self.assertEqual(by_name["Glucose"]["resultValue"], 142.0)
+        self.assertEqual(by_name["Glucose"]["status"], "High")
+        self.assertEqual(by_name["WBC"]["resultValue"], 8.5)
+        self.assertEqual(by_name["Creatinine"]["resultValue"], 1.15)
+        self.assertEqual(by_name["HbA1c"]["resultValue"], 6.7)
+        self.assertEqual(by_name["HbA1c"]["status"], "High")
+
+        # Cross-platform AI PDF Text fallback when PDF-to-PNG renderer is unavailable (e.g. Linux/Docker or macOS without Swift)
+        from unittest.mock import patch
+
+        mock_ai_response = {
+            "clinicName": "Mac Clinic",
+            "patientName": "Sokha Meas",
+            "results": [
+                {"testName": "Glucose", "resultValue": 142.0, "unit": "mg/dL", "normalMin": 70.0, "normalMax": 100.0},
+                {"testName": "HbA1c", "resultValue": 6.7, "unit": "%", "normalMin": 4.0, "normalMax": 5.6},
+            ],
+        }
+        with patch("app.ocr_service._get_ai_config", return_value={"name": "Groq", "provider": "groq", "api_key": "gsk_test", "model": "", "base_url": ""}), \
+             patch("app.ocr_service._render_pdf_pages_to_png", return_value=[]), \
+             patch("app.ocr_service._extract_via_ai_text", return_value=(mock_ai_response, "", "Groq (PDF Text)")):
+            ai_preview = preview_ocr_report(file_bytes=bytes(out), filename="lab_2pages.pdf", db_path=self.db_path)
+        self.assertEqual(ai_preview["engine"], "Groq (PDF Text)")
+        self.assertEqual(ai_preview["extractedCount"], 2)
+        self.assertEqual(ai_preview["aiError"], "")
+
     def test_http_api_and_rbac(self) -> None:
         class TestHandler(ClinicRequestHandler):
             pass

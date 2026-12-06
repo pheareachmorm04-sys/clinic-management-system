@@ -41,10 +41,24 @@ const MED_FREQUENCIES = [
   "1x/day (Before breakfast)",
   "1x/day (Before sleep)",
   "2x/day (Morning & Evening)",
+  "2x/day (Before meal)",
   "3x/day (After meal)",
   "4x/day (Every 6h)",
   "PRN (When needed)",
 ];
+
+const MED_FREQ_KHMER = {
+  "1x/day (Morning)": "ញ៉ាំ១គ្រាប់ពេលព្រឹកក្រោយបាយ",
+  "1x/day (Before breakfast)": "ញ៉ាំ១គ្រាប់ពេលព្រឹកមុនបាយ",
+  "1x/day (Before sleep)": "ញ៉ាំ១គ្រាប់មុនគេងយប់",
+  "2x/day (Morning & Evening)": "ញ៉ាំ១គ្រាប់ពេលព្រឹក និង១គ្រាប់ល្ងាចក្រោយបាយ",
+  "2x/day (Before meal)": "ញ៉ាំ១គ្រាប់ពេលព្រឹក និង១គ្រាប់ល្ងាចមុនបាយ",
+  "3x/day (After meal)": "ញ៉ាំ១គ្រាប់ព្រឹក ថ្ងៃត្រង់ និង ល្ងាច",
+  "4x/day (Every 6h)": "ញ៉ាំ១គ្រាប់ រៀងរាល់៦ម៉ោងម្តង",
+  "PRN (When needed)": "ញ៉ាំ១គ្រាប់ពេលឈឺ ឬក្តៅខ្លួន",
+};
+
+const KHMER_MED_NOTE_SUGGESTIONS = Array.from(new Set(Object.values(MED_FREQ_KHMER)));
 
 function renderVitalsFieldsHtml(existing) {
   return `
@@ -593,29 +607,268 @@ function resumeAppointmentDrawerIfPending() {
 // ============================================================================
 // SHARED BRANDED PRINT TEMPLATE (LOGO, NO about:blank, DATE FOOTER, NAME UNDER ID)
 // ============================================================================
-function buildBrandedPrintHtml(appt, { badgeHtml = "", bodyHtml = "" } = {}) {
+function _resolveBrandingUrl(url) {
+  let src = String(url || "").trim();
+  if (src && !/^https?:\/\//i.test(src) && !src.startsWith("data:")) {
+    src = `${window.location.origin}${src.startsWith("/") ? "" : "/"}${src}`;
+  }
+  return src;
+}
+
+function _isPrintHeaderLogoEnabledFor(reportType) {
   const b = state.branding || {};
-  const clinicTitle = b.brand_name || document.getElementById("sidebarBrandTitle")?.textContent?.trim() || "ClinicLab";
+  if (!b.print_header_logo_url) return false;
+  const raw = b.print_header_logo_reports;
+  if (raw === undefined || raw === null) return true;
+  const list = String(raw)
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return list.includes(reportType);
+}
+
+function _buildPrintActionBarHtml({ brandColor = "#0078D4", shareText = "", printLabel = "Print", mode = "report", headerLogoUrl = "", useHeaderLogo = false } = {}) {
+  const safeText = JSON.stringify(String(shareText || ""));
+  const safeMode = JSON.stringify(String(mode || "report"));
+  const safeHeaderLogoUrl = JSON.stringify(String(headerLogoUrl || ""));
+  const initUseLogo = Boolean(headerLogoUrl && useHeaderLogo);
+  return {
+    css: `
+      .no-print-bar {
+        max-width: 210mm; margin: 0 auto 12px; padding: 8px 10px 0;
+        display: flex; justify-content: flex-end; align-items: center; gap: 6px; flex-wrap: wrap;
+        font-family: "Segoe UI", sans-serif; position: relative;
+      }
+      .no-print-bar button, .no-print-bar a.share-opt {
+        padding: 4px 10px; border-radius: 5px; font-size: 12px; font-weight: 600;
+        cursor: pointer; border: 1px solid #C8C6C4; background: #FFFFFF; color: #201F1E;
+        text-decoration: none; display: inline-flex; align-items: center; gap: 6px;
+      }
+      .no-print-bar button:hover, .no-print-bar a.share-opt:hover { background: #F3F2F1; }
+      .no-print-bar button.primary {
+        background: ${brandColor}; border-color: ${brandColor}; color: #FFFFFF;
+      }
+      .no-print-bar button.primary:hover { opacity: 0.92; background: ${brandColor}; }
+      .hdr-logo-toggle {
+        display: inline-flex; align-items: center; gap: 5px;
+        padding: 4px 9px; border-radius: 5px; border: 1px solid #C8C6C4;
+        background: #FFFFFF; font-size: 12px; font-weight: 600; color: #201F1E; cursor: pointer;
+      }
+      .hdr-logo-toggle input { margin: 0; cursor: pointer; }
+      .share-wrap { position: relative; display: inline-flex; }
+      .share-menu {
+        position: absolute; top: calc(100% + 5px); right: 0; min-width: 155px;
+        background: #FFFFFF; border: 1px solid #D1D5DB; border-radius: 7px;
+        box-shadow: 0 8px 20px rgba(0,0,0,0.13); padding: 4px;
+        display: none; flex-direction: column; gap: 2px; z-index: 99;
+      }
+      .share-menu.open { display: flex; }
+      .share-menu button, .share-menu a.share-opt {
+        width: 100%; justify-content: flex-start; border: none; border-radius: 5px;
+        padding: 6px 10px; font-size: 12px; font-weight: 500;
+      }
+      .share-status {
+        font-size: 11.5px; color: #059669; font-weight: 600; margin-right: 4px;
+      }
+      .print-banner-wrap {
+        width: 100%; padding: 0; margin: 0 0 8px;
+        border-bottom: none;
+      }
+      .print-banner-img {
+        width: 100%; height: auto; max-width: 100%;
+        display: block; margin: 0;
+      }
+      @media print { .no-print-bar { display: none !important; } }
+    `,
+    html: `
+      <div class="no-print-bar">
+        <span id="printShareStatus" class="share-status"></span>
+        ${
+          headerLogoUrl
+            ? `<label class="hdr-logo-toggle" title="Show or hide Branding Header Logo on this report">
+                 <input type="checkbox" id="cbToggleHeaderLogo" ${initUseLogo ? "checked" : ""} />
+                 <span>Header Logo</span>
+               </label>`
+            : ""
+        }
+        <div class="share-wrap">
+          <button type="button" id="btnToggleShareMenu">&#128279; Share &#9662;</button>
+          <div id="printShareMenu" class="share-menu">
+            <button type="button" id="btnShareTelegram">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="#229ED9" aria-hidden="true"><path d="M12 0C5.373 0 0 5.373 0 12s5.373 12 12 12 12-5.373 12-12S18.627 0 12 0zm5.894 8.221-1.97 9.28c-.145.658-.537.818-1.084.508l-3-2.21-1.446 1.394c-.16.16-.295.295-.605.295l.213-3.053 5.56-5.023c.242-.213-.054-.334-.373-.121l-6.869 4.326-2.96-.924c-.64-.203-.658-.64.135-.954l11.566-4.458c.538-.196 1.006.128.833.94z"/></svg>
+              <span>Telegram</span>
+            </button>
+            <button type="button" id="btnShareMessenger">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="#0084FF" aria-hidden="true"><path d="M12 0C5.373 0 0 4.974 0 11.111c0 3.498 1.744 6.614 4.469 8.654V24l4.088-2.242c1.092.3 2.246.464 3.443.464 6.627 0 12-4.974 12-11.111C24 4.974 18.627 0 12 0zm1.191 14.963-3.055-3.26-5.963 3.26L10.732 8l3.131 3.259L19.752 8l-6.561 6.963z"/></svg>
+              <span>Messenger</span>
+            </button>
+          </div>
+        </div>
+        <button type="button" class="primary" onclick="window.print()">&#128424; ${esc(printLabel)}</button>
+        <button type="button" onclick="window.close()">Close</button>
+      </div>
+    `,
+    script: `
+      <script>
+      (function () {
+        var PRINT_MODE = ${safeMode};
+        var HEADER_LOGO_URL = ${safeHeaderLogoUrl};
+        var shareText = ${safeText};
+        var toggleBtn = document.getElementById("btnToggleShareMenu");
+        var menu = document.getElementById("printShareMenu");
+        var tgBtn = document.getElementById("btnShareTelegram");
+        var msgBtn = document.getElementById("btnShareMessenger");
+        var statusEl = document.getElementById("printShareStatus");
+        var hdrCb = document.getElementById("cbToggleHeaderLogo");
+        var bannerHost = document.getElementById("printCustomBannerHost");
+        var defaultHeader = document.getElementById("printDefaultHeader");
+        var defaultHeaderLeft = document.getElementById("printDefaultHeaderLeft");
+        var logoSlot = document.getElementById("printLogoSlot");
+        var defaultLogoHtml = logoSlot ? logoSlot.innerHTML : "";
+        var defaultLogoClass = logoSlot ? logoSlot.className : "";
+        var defaultLogoBg = logoSlot ? logoSlot.style.background : "";
+        var statusTimer = null;
+
+        function applyHeaderLogoVisibility(show) {
+          if (bannerHost) bannerHost.innerHTML = "";
+          if (defaultHeader) defaultHeader.style.display = "";
+          if (defaultHeaderLeft) defaultHeaderLeft.style.display = "";
+          if (logoSlot) {
+            logoSlot.className = defaultLogoClass;
+            logoSlot.style.background = defaultLogoBg;
+            logoSlot.innerHTML = defaultLogoHtml;
+          }
+          if (!show || !HEADER_LOGO_URL) return;
+
+          var probe = new Image();
+          probe.onload = function () {
+            var w = probe.naturalWidth || 0;
+            var h = probe.naturalHeight || 0;
+            if (w && h && (w / h) >= 2.2 && bannerHost) {
+              bannerHost.innerHTML = '<div class="print-banner-wrap"><img src="' + HEADER_LOGO_URL + '" alt="Header Logo" class="print-banner-img" /></div>';
+              if (PRINT_MODE === "ordonnance" && defaultHeader) defaultHeader.style.display = "none";
+              else if (defaultHeaderLeft) defaultHeaderLeft.style.display = "none";
+            } else if (logoSlot) {
+              logoSlot.classList.remove("hdr-logo-fallback");
+              logoSlot.style.background = "transparent";
+              var imgCls = PRINT_MODE === "ordonnance" ? "ord-logo-img" : "hdr-logo-img";
+              logoSlot.innerHTML = '<img src="' + HEADER_LOGO_URL + '" alt="Logo" class="' + imgCls + '" />';
+            }
+          };
+          probe.src = HEADER_LOGO_URL;
+        }
+
+        if (hdrCb) {
+          applyHeaderLogoVisibility(hdrCb.checked);
+          hdrCb.addEventListener("change", function () {
+            applyHeaderLogoVisibility(hdrCb.checked);
+          });
+        }
+
+        function showStatus(msg) {
+          if (!statusEl) return;
+          statusEl.textContent = msg;
+          if (statusTimer) clearTimeout(statusTimer);
+          statusTimer = setTimeout(function () { statusEl.textContent = ""; }, 2600);
+        }
+
+        function copyTextSilently(text) {
+          try {
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              navigator.clipboard.writeText(text).catch(function () {});
+            } else {
+              var ta = document.createElement("textarea");
+              ta.value = text;
+              ta.style.position = "fixed";
+              ta.style.opacity = "0";
+              document.body.appendChild(ta);
+              ta.select();
+              document.execCommand("copy");
+              ta.remove();
+            }
+          } catch (_) {}
+        }
+
+        if (toggleBtn && menu) {
+          toggleBtn.addEventListener("click", function (e) {
+            e.stopPropagation();
+            menu.classList.toggle("open");
+          });
+          document.addEventListener("click", function () { menu.classList.remove("open"); });
+          menu.addEventListener("click", function (e) { e.stopPropagation(); });
+        }
+
+        if (tgBtn) {
+          tgBtn.addEventListener("click", function () {
+            menu.classList.remove("open");
+            copyTextSilently(shareText);
+            showStatus("Opening Telegram app...");
+            window.location.href = "tg://msg_url?url=%20&text=" + encodeURIComponent(shareText);
+          });
+        }
+
+        if (msgBtn) {
+          msgBtn.addEventListener("click", function () {
+            menu.classList.remove("open");
+            copyTextSilently(shareText);
+            showStatus("Opening Messenger app (text copied to paste)");
+            var isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || "");
+            window.location.href = isMobile ? "fb-messenger://" : "messenger://";
+          });
+        }
+      })();
+      <\/script>
+    `,
+  };
+}
+
+function buildBrandedPrintHtml(appt, { badgeHtml = "", bodyHtml = "", shareTitle = "", shareText = "", reportType = "visit_report" } = {}) {
+  const b = state.branding || {};
+  const clinicTitle = (b.report_print_name || "").trim() || b.brand_name || document.getElementById("sidebarBrandTitle")?.textContent?.trim() || "ClinicLab";
   const clinicSub = b.brand_subtitle || document.getElementById("sidebarBrandSub")?.textContent?.trim() || "";
   const primaryColor = b.primary_color || "#0078D4";
   const logoText = b.logo_text || "+";
-  let logoSrc = b.logo_url || "";
-  if (logoSrc && !/^https?:\/\//i.test(logoSrc) && !logoSrc.startsWith("data:")) {
-    logoSrc = `${window.location.origin}${logoSrc.startsWith("/") ? "" : "/"}${logoSrc}`;
-  }
-  const logoHtml = logoSrc
-    ? `<div class="hdr-logo-slot"><img src="${esc(logoSrc)}" alt="${esc(clinicTitle)}" class="hdr-logo-img" /></div>`
-    : `<div class="hdr-logo-slot hdr-logo-fallback" style="background:${esc(primaryColor)}">${esc(logoText)}</div>`;
+  const sidebarLogoSrc = _resolveBrandingUrl(b.logo_url || "");
+  const headerLogoUrl = _resolveBrandingUrl(b.print_header_logo_url || "");
+  const useHeaderLogo = _isPrintHeaderLogoEnabledFor(reportType);
+  const logoHtml = sidebarLogoSrc
+    ? `<div id="printLogoSlot" class="hdr-logo-slot"><img src="${esc(sidebarLogoSrc)}" alt="${esc(clinicTitle)}" class="hdr-logo-img" /></div>`
+    : `<div id="printLogoSlot" class="hdr-logo-slot hdr-logo-fallback" style="background:${esc(primaryColor)}">${esc(logoText)}</div>`;
 
   const now = new Date();
   const pad = (n) => String(n).padStart(2, "0");
   const printDateStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
+
+  const defaultShareTitle = shareTitle || `${clinicTitle} — ${appt.patient_name || appt.patient_id || ""}`;
+  const defaultShareText =
+    shareText ||
+    [
+      clinicTitle,
+      `Patient: ${appt.patient_name || appt.patient_id || "—"} (${appt.patient_id || "—"})`,
+      `Appointment: ${appt.appointment_id || "—"} · ${appt.appointment_date || ""}`,
+      appt.doctor_name ? `Doctor: ${fmtDoctor(appt.doctor_name)}` : "",
+      appt.diagnosis ? `Diagnosis: ${appt.diagnosis}` : "",
+      appt.ordered_tests ? `Tests: ${appt.ordered_tests}` : "",
+      appt.prescription ? `Prescription: ${appt.prescription}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+  const actionBar = _buildPrintActionBarHtml({
+    brandColor: primaryColor,
+    shareTitle: defaultShareTitle,
+    shareText: defaultShareText,
+    printLabel: "Print",
+    mode: "report",
+    headerLogoUrl,
+    useHeaderLogo,
+  });
 
   return `<!DOCTYPE html><html><head><meta charset="utf-8" /><title>${esc(clinicTitle)}</title>
     <style>
       @page { size: A4; margin: 0; }
       * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
       body { font-family: "Segoe UI", Arial, sans-serif; margin: 0; color: #1F2937; background: #fff; }
+      ${actionBar.css}
       .print-page { padding: 14mm 16mm 22mm; min-height: 297mm; }
       .hdr { display: flex; justify-content: space-between; align-items: center; gap: 16px; border-bottom: 2px solid ${esc(primaryColor)}; padding-bottom: 12px; margin-bottom: 16px; }
       .hdr-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
@@ -638,9 +891,11 @@ function buildBrandedPrintHtml(appt, { badgeHtml = "", bodyHtml = "" } = {}) {
       .sig { margin-top: 40px; display: flex; justify-content: space-between; align-items: flex-end; font-size: 13px; }
       .print-footer { position: fixed; bottom: 8mm; left: 16mm; right: 16mm; display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: #64748B; border-top: 1px solid #E5E7EB; padding-top: 6px; }
     </style></head><body>
+    ${actionBar.html}
     <div class="print-page">
-      <div class="hdr">
-        <div class="hdr-left">
+      <div id="printCustomBannerHost"></div>
+      <div class="hdr" id="printDefaultHeader">
+        <div class="hdr-left" id="printDefaultHeaderLeft">
           ${logoHtml}
           <div class="hdr-brand">
             <h2>${esc(clinicTitle)}</h2>
@@ -660,7 +915,7 @@ function buildBrandedPrintHtml(appt, { badgeHtml = "", bodyHtml = "" } = {}) {
       <div>${esc(printDateStr)}</div>
       <div>${esc(clinicTitle)}</div>
     </div>
-    <script>window.onload = function () { setTimeout(function () { window.print(); }, 150); };<\/script>
+    ${actionBar.script}
   </body></html>`;
 }
 
@@ -707,7 +962,7 @@ function printLabOrderSlip(appt, orders, diagnosis, notes) {
       <div>Lab Received By / Time: _______________________</div>
       <div>Doctor Signature: _______________________</div>
     </div>`;
-  win.document.write(buildBrandedPrintHtml(appt, { badgeHtml: `<div class="badge">GIVE TO LAB</div>`, bodyHtml }));
+  win.document.write(buildBrandedPrintHtml(appt, { badgeHtml: `<div class="badge">GIVE TO LAB</div>`, bodyHtml, reportType: "lab_order" }));
   win.document.close();
 }
 
@@ -960,42 +1215,264 @@ async function openDoctorTestOrderDrawer(existing) {
 // ============================================================================
 // 2B. GIVE MEDICINE DRAWER (STEP 5: Doctor Add Medicine & Dispense Prescription)
 // ============================================================================
-function printPrescriptionSlip(appt, meds, diagnosis) {
-  const win = window.open("", "_blank", "width=760,height=640");
+function _formatFrenchDate(isoDate) {
+  if (!isoDate) return "—";
+  const parts = String(isoDate).slice(0, 10).split("-").map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return String(isoDate);
+  const months = [
+    "janvier", "février", "mars", "avril", "mai", "juin",
+    "juillet", "août", "septembre", "octobre", "novembre", "décembre",
+  ];
+  const [y, m, d] = parts;
+  return `${d} ${months[m - 1] || m} ${y}`;
+}
+
+function _calcAgeYears(dob, refDate) {
+  if (!dob) return "";
+  const b = new Date(`${String(dob).slice(0, 10)}T00:00:00`);
+  const r = refDate ? new Date(`${String(refDate).slice(0, 10)}T00:00:00`) : new Date();
+  if (Number.isNaN(b.getTime()) || Number.isNaN(r.getTime())) return "";
+  let age = r.getFullYear() - b.getFullYear();
+  const mDiff = r.getMonth() - b.getMonth();
+  if (mDiff < 0 || (mDiff === 0 && r.getDate() < b.getDate())) age--;
+  return age >= 0 ? `${age} ans` : "";
+}
+
+function _formatSexFrench(gender) {
+  const g = String(gender || "").trim().toLowerCase();
+  if (g === "male" || g === "m" || g === "masculine") return "Masculine";
+  if (g === "female" || g === "f" || g === "feminine" || g === "féminine") return "Féminine";
+  return gender || "—";
+}
+
+function printPrescriptionSlip(appt, meds, diagnosis, patient = null) {
+  const win = window.open("", "_blank", "width=820,height=920");
   if (!win) {
-    notify("Popup blocked — please allow popups to print prescription.", "error");
+    notify("Popup blocked — please allow popups to print Ordonnance médicale.", "error");
     return;
   }
-  const rows = meds
-    .map(
-      (m, i) => `
-      <tr>
-        <td>${i + 1}</td>
-        <td><strong>${esc(m.name)}</strong>${m.notes ? `<div style="font-size:11px;color:#555">${esc(m.notes)}</div>` : ""}</td>
-        <td>${esc(m.dosage || "—")}</td>
-        <td>${esc(m.frequency || "—")}</td>
-        <td>${esc(m.days ? `${m.days}d` : "—")}</td>
-        <td>${esc(m.qty || "—")}</td>
-      </tr>`
-    )
-    .join("");
-  const bodyHtml = `
-    <div class="meta">
-      <div><strong>Patient:</strong> ${esc(appt.patient_name || appt.patient_id)} (${esc(appt.patient_id)})</div>
-      <div><strong>Doctor:</strong> ${esc(appt.doctor_name || "—")}</div>
-      <div><strong>Diagnosis:</strong> ${esc(diagnosis || appt.diagnosis || "—")}</div>
-      <div><strong>Next Follow-up:</strong> ${esc(appt.next_appointment_date || "As needed")}</div>
+
+  const b = state.branding || {};
+  const brandColor = b.primary_color || "#0070C0";
+  const brandName = (b.report_print_name || "").trim() || b.brand_name || "ClinicLab";
+  const brandSub = b.brand_subtitle || "Ordonnance Médicale";
+  const sidebarLogoSrc = _resolveBrandingUrl(b.logo_url || "");
+  const headerLogoUrl = _resolveBrandingUrl(b.print_header_logo_url || "");
+  const useHeaderLogo = _isPrintHeaderLogoEnabledFor("ordonnance");
+  const logoHtml = sidebarLogoSrc
+    ? `<img src="${esc(sidebarLogoSrc)}" alt="Logo" class="ord-logo-img" />`
+    : `<div class="ord-logo-fallback">${esc(b.logo_text || "+")}</div>`;
+
+  const p = patient || {};
+  const patientName = (p.full_name || appt.patient_name || appt.patient_id || "—").toUpperCase();
+  const patientCode = p.patient_id || appt.patient_id || "—";
+  const sexLabel = _formatSexFrench(p.gender || appt.gender);
+  const ageLabel = _calcAgeYears(p.dob, appt.appointment_date) || "—";
+  const diagText = (diagnosis || appt.diagnosis || "—").toUpperCase();
+  const rawDoc = String(appt.doctor_name || "").trim().replace(/^(dr\.?\s+)+/i, "");
+  const docDisplay = rawDoc || "—";
+  const dateFr = _formatFrenchDate(appt.appointment_date || new Date().toISOString().slice(0, 10));
+
+  const medItemsHtml = meds.length
+    ? meds
+        .map((m, i) => {
+          const nameAndDose = [m.name, m.dosage && !String(m.name || "").toLowerCase().includes(String(m.dosage).toLowerCase()) ? m.dosage : ""]
+            .filter((x) => String(x || "").trim())
+            .join(" ");
+          const rawQty = String(m.qty || "").trim();
+          const qtyText = /^\d+$/.test(rawQty) ? `${rawQty.padStart(2, "0")} cpr` : rawQty;
+          const noteText = String(m.notes || "").trim();
+          return `
+            <div class="ord-rx-item">
+              <div class="ord-rx-line">
+                <span class="ord-rx-num">${i + 1}-</span>
+                <span class="ord-rx-name">${esc(nameAndDose)}</span>
+                <span class="ord-rx-n">${qtyText ? "N" : ""}</span>
+                <span class="ord-rx-qty">${esc(qtyText)}</span>
+                <span class="ord-rx-khmer">${esc(noteText)}</span>
+              </div>
+            </div>
+          `;
+        })
+        .join("")
+    : `<div class="ord-empty">Aucune prescription enregistrée.</div>`;
+
+  const shareLines = [
+    `${brandName} — Ordonnance Médicale`,
+    `Patient: ${patientName} (${patientCode}) | ${sexLabel} | ${ageLabel}`,
+    `Docteur: ${docDisplay} | Date: ${dateFr}`,
+    `Diagnostics: ${diagText}`,
+    "",
+    "Préscription:",
+    ...meds.map((m, i) => {
+      const nameDose = [m.name, m.dosage && !String(m.name || "").toLowerCase().includes(String(m.dosage).toLowerCase()) ? m.dosage : ""].filter(Boolean).join(" ");
+      const rawQty = String(m.qty || "").trim();
+      const q = /^\d+$/.test(rawQty) ? `${rawQty.padStart(2, "0")} cpr` : rawQty;
+      const note = String(m.notes || "").trim();
+      return `${i + 1}- ${nameDose}${q ? `  N  ${q}` : ""}${note ? `  (${note})` : ""}`;
+    }),
+  ];
+  if (appt.next_appointment_date) {
+    shareLines.push("", `Prochain RDV: ${_formatFrenchDate(appt.next_appointment_date)}`);
+  }
+  const ordActionBar = _buildPrintActionBarHtml({
+    brandColor,
+    shareTitle: `Ordonnance Médicale — ${patientName}`,
+    shareText: shareLines.join("\n"),
+    printLabel: "Print Ordonnance",
+    mode: "ordonnance",
+    headerLogoUrl,
+    useHeaderLogo,
+  });
+
+  win.document.write(`<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <title>Ordonnance Médicale - ${esc(patientCode)}</title>
+  <style>
+    @page { size: A4; margin: 14mm 16mm; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 14px 18px 18px;
+      background: #F3F4F6;
+      font-family: "Times New Roman", Georgia, "Segoe UI", serif;
+      color: #111111;
+    }
+    ${ordActionBar.css}
+    .ord-page {
+      width: 210mm; min-height: 277mm;
+      margin: 0 auto; padding: 14mm 16mm;
+      background: #FFFFFF;
+      box-shadow: 0 4px 18px rgba(0,0,0,0.08);
+      display: flex; flex-direction: column;
+    }
+    .ord-header {
+      display: flex; align-items: center; justify-content: space-between; gap: 16px;
+      padding-bottom: 10px;
+      border-bottom: 1.5px solid #111111;
+    }
+    .ord-logo-img { max-height: 68px; max-width: 90px; object-fit: contain; }
+    .ord-logo-fallback {
+      width: 58px; height: 58px; border-radius: 50%;
+      background: ${brandColor}; color: #FFFFFF;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 32px; font-weight: 700; font-family: "Segoe UI", sans-serif;
+      flex-shrink: 0;
+    }
+    .ord-header-center { flex: 1; text-align: center; color: ${brandColor}; }
+    .ord-clinic-name { font-size: 20px; font-weight: 700; letter-spacing: 0.3px; }
+    .ord-clinic-sub { font-size: 13px; margin-top: 3px; font-weight: 600; }
+    .ord-clinic-doc { font-size: 13px; margin-top: 3px; color: #1B4F72; }
+    .ord-meta-wrap {
+      display: grid; grid-template-columns: 1.35fr 1fr; gap: 6px 24px;
+      padding: 12px 2px;
+      border-bottom: 1.5px solid #111111;
+      font-size: 14px; line-height: 1.55;
+    }
+    .ord-meta-table { width: 100%; border-collapse: collapse; }
+    .ord-meta-table td { padding: 2px 4px; vertical-align: top; }
+    .ord-meta-lbl { width: 92px; font-weight: 700; white-space: nowrap; }
+    .ord-meta-sep { width: 12px; text-align: center; }
+    .ord-patient-name { font-weight: 600; letter-spacing: 1.2px; }
+    .ord-rx-title {
+      text-align: center; color: ${brandColor};
+      font-size: 19px; font-weight: 700;
+      margin: 26px 0 32px;
+    }
+    .ord-rx-body {
+      flex: 1;
+      padding: 0 8px;
+    }
+    .ord-rx-item { margin-bottom: 26px; }
+    .ord-rx-line {
+      display: grid;
+      grid-template-columns: 28px minmax(165px, 1.25fr) 26px minmax(72px, 0.55fr) minmax(200px, 1.75fr);
+      align-items: baseline;
+      gap: 8px;
+      font-size: 15.5px;
+    }
+    .ord-rx-num { font-weight: 600; }
+    .ord-rx-name { font-weight: 500; }
+    .ord-rx-n { text-align: center; font-weight: 500; }
+    .ord-rx-qty { font-weight: 500; white-space: nowrap; }
+    .ord-rx-khmer {
+      font-family: "Khmer OS Siemreap", "Khmer OS", "Noto Sans Khmer", "Leelawadee UI", "DaunPenh", serif;
+      font-size: 14.5px;
+      line-height: 1.6;
+      color: #111111;
+    }
+    .ord-rx-sub {
+      padding-left: 36px; margin-top: 3px;
+      font-size: 12.5px; color: #555555; font-style: italic;
+    }
+    .ord-empty { text-align: center; color: #666666; font-style: italic; margin-top: 40px; }
+    .ord-footer {
+      margin-top: auto;
+      padding-top: 36px;
+      display: flex; align-items: flex-end; justify-content: space-between;
+    }
+    .ord-followup { font-size: 13px; color: #333333; }
+    .ord-signature {
+      text-align: center; min-width: 240px; margin-left: auto;
+      color: ${brandColor};
+    }
+    .ord-sig-doc { font-size: 17px; font-weight: 700; }
+    .ord-sig-title { font-size: 13.5px; margin-top: 6px; }
+    @media print {
+      body { background: #FFFFFF; padding: 0; }
+      .no-print-bar { display: none; }
+      .ord-page { width: auto; min-height: 265mm; margin: 0; padding: 0; box-shadow: none; }
+    }
+  </style>
+</head>
+<body>
+  ${ordActionBar.html}
+  <div class="ord-page">
+    <div id="printCustomBannerHost"></div>
+    <div class="ord-header" id="printDefaultHeader">
+      <div id="printLogoSlot">${logoHtml}</div>
+      <div class="ord-header-center">
+        <div class="ord-clinic-name">${esc(brandName)}</div>
+        <div class="ord-clinic-sub">${esc(brandSub)}</div>
+        ${rawDoc ? `<div class="ord-clinic-doc">Dr. ${esc(docDisplay)}</div>` : ""}
+      </div>
+      <div style="width:58px"></div>
     </div>
-    <h3>Medical Prescription (Rx)</h3>
-    <table>
-      <thead><tr><th>#</th><th>Medicine</th><th>Dosage</th><th>Frequency</th><th>Duration</th><th>Qty</th></tr></thead>
-      <tbody>${rows || `<tr><td colspan="6">No medicines listed.</td></tr>`}</tbody>
-    </table>
-    <div class="sig">
-      <div>Next Visit: <strong>${esc(appt.next_appointment_date || "As needed")}</strong></div>
-      <div>Doctor Signature: _______________________</div>
-    </div>`;
-  win.document.write(buildBrandedPrintHtml(appt, { badgeHtml: `<div class="badge">PRESCRIPTION (RX)</div>`, bodyHtml }));
+
+    <div class="ord-meta-wrap">
+      <table class="ord-meta-table">
+        <tr><td class="ord-meta-lbl">Code</td><td class="ord-meta-sep">:</td><td>${esc(patientCode)}</td></tr>
+        <tr><td class="ord-meta-lbl">Patient</td><td class="ord-meta-sep">:</td><td class="ord-patient-name">${esc(patientName)}</td></tr>
+        <tr><td class="ord-meta-lbl">Sex.</td><td class="ord-meta-sep">:</td><td>${esc(sexLabel)}</td></tr>
+        <tr><td class="ord-meta-lbl">Age.</td><td class="ord-meta-sep">:</td><td>${esc(ageLabel)}</td></tr>
+        <tr><td class="ord-meta-lbl">Diagnostics</td><td class="ord-meta-sep">:</td><td>${esc(diagText)}</td></tr>
+      </table>
+      <table class="ord-meta-table">
+        <tr><td class="ord-meta-lbl">Docteur</td><td class="ord-meta-sep">:</td><td>${esc(docDisplay)}</td></tr>
+        <tr><td class="ord-meta-lbl">Date</td><td class="ord-meta-sep">:</td><td>${esc(dateFr)}</td></tr>
+      </table>
+    </div>
+
+    <div class="ord-rx-title">Préscription</div>
+
+    <div class="ord-rx-body">
+      ${medItemsHtml}
+    </div>
+
+    <div class="ord-footer">
+      <div class="ord-followup">
+        ${appt.next_appointment_date ? `<strong>Prochain RDV :</strong> ${esc(_formatFrenchDate(appt.next_appointment_date))}` : ""}
+      </div>
+      <div class="ord-signature">
+        <div class="ord-sig-doc">Le docteur ${esc(docDisplay)}</div>
+        <div class="ord-sig-title">Médecin Hospitalier</div>
+      </div>
+    </div>
+  </div>
+  ${ordActionBar.script}
+</body>
+</html>`);
   win.document.close();
 }
 
@@ -1035,6 +1512,7 @@ async function openGiveMedicineDrawer(existing) {
             <th>Frequency</th>
             <th>Days</th>
             <th>Qty</th>
+            <th>Note</th>
             <th>Given</th>
             ${canPrescribe ? `<th></th>` : ""}
           </tr>
@@ -1046,13 +1524,47 @@ async function openGiveMedicineDrawer(existing) {
             <tr class="${m.dispensed ? "med-dispensed-row" : ""}">
               <td>${idx + 1}</td>
               <td>
-                <strong>${esc(m.name)}</strong>
-                ${m.notes ? `<div class="muted" style="font-size:11px">${esc(m.notes)}</div>` : ""}
+                ${
+                  canPrescribe
+                    ? `<input class="fluent-input scan-cell med-edit-inp" style="min-width:140px" data-idx="${idx}" data-field="name" value="${esc(m.name || "")}" placeholder="Medicine name" />`
+                    : `<strong>${esc(m.name)}</strong>`
+                }
               </td>
-              <td>${esc(m.dosage || "—")}</td>
-              <td>${esc(m.frequency || "—")}</td>
-              <td>${esc(m.days ? `${m.days}d` : "—")}</td>
-              <td>${esc(m.qty || "—")}</td>
+              <td>
+                ${
+                  canPrescribe
+                    ? `<input class="fluent-input scan-cell med-edit-inp" style="width:68px" data-idx="${idx}" data-field="dosage" value="${esc(m.dosage || "")}" placeholder="1 tab" />`
+                    : esc(m.dosage || "—")
+                }
+              </td>
+              <td>
+                ${
+                  canPrescribe
+                    ? `<input class="fluent-input scan-cell med-edit-inp" style="min-width:145px" list="medFreqList" data-idx="${idx}" data-field="frequency" value="${esc(m.frequency || "")}" placeholder="Select or type..." />`
+                    : esc(m.frequency || "—")
+                }
+              </td>
+              <td>
+                ${
+                  canPrescribe
+                    ? `<input class="fluent-input scan-cell med-edit-inp" style="width:52px" type="number" min="1" data-idx="${idx}" data-field="days" value="${esc(m.days || "")}" />`
+                    : esc(m.days ? `${m.days}d` : "—")
+                }
+              </td>
+              <td>
+                ${
+                  canPrescribe
+                    ? `<input class="fluent-input scan-cell med-edit-inp" style="width:68px" data-idx="${idx}" data-field="qty" value="${esc(m.qty || "")}" placeholder="14 cpr" />`
+                    : esc(m.qty || "—")
+                }
+              </td>
+              <td>
+                ${
+                  canPrescribe
+                    ? `<input class="fluent-input scan-cell med-edit-inp" style="min-width:170px" list="khmerMedNotesList" data-idx="${idx}" data-field="notes" value="${esc(m.notes || "")}" placeholder="Enter note..." />`
+                    : `<span class="muted">${esc(m.notes || "—")}</span>`
+                }
+              </td>
               <td style="text-align:center">
                 <input type="checkbox" class="med-disp-cb" data-idx="${idx}" ${m.dispensed ? "checked" : ""} title="Mark medicine given to patient" />
               </td>
@@ -1134,9 +1646,10 @@ async function openGiveMedicineDrawer(existing) {
                   </div>
                   <div class="form-group">
                     <label>Frequency</label>
-                    <select id="medFreqSelect" class="fluent-select">
-                      ${MED_FREQUENCIES.map((f) => `<option value="${esc(f)}">${esc(f)}</option>`).join("")}
-                    </select>
+                    <input id="medFreqSelect" list="medFreqList" class="fluent-input" value="${esc(MED_FREQUENCIES[0])}" placeholder="Select or type..." />
+                    <datalist id="medFreqList">
+                      ${MED_FREQUENCIES.map((f) => `<option value="${esc(f)}"></option>`).join("")}
+                    </datalist>
                   </div>
                   <div class="form-group">
                     <label>Days</label>
@@ -1147,8 +1660,11 @@ async function openGiveMedicineDrawer(existing) {
                     <input id="medQtyInput" type="number" min="1" class="fluent-input" value="15" placeholder="Total Qty" />
                   </div>
                   <div class="form-group">
-                    <label>Instruction / Note</label>
-                    <input id="medNotesInput" class="fluent-input" placeholder="e.g. After meal" />
+                    <label>Note</label>
+                    <input id="medNotesInput" list="khmerMedNotesList" class="fluent-input" value="" placeholder="Enter note..." />
+                    <datalist id="khmerMedNotesList">
+                      ${KHMER_MED_NOTE_SUGGESTIONS.map((s) => `<option value="${esc(s)}"></option>`).join("")}
+                    </datalist>
                   </div>
                 </div>
                 <div style="margin-top:8px; display:flex; justify-content:flex-end">
@@ -1219,6 +1735,15 @@ async function openGiveMedicineDrawer(existing) {
       const finBtn = document.getElementById("btnGiveAndFinish");
       if (finBtn) finBtn.disabled = !medications.length;
     }
+    document.querySelectorAll("#medsTableHost .med-edit-inp").forEach((el) => {
+      const handler = () => {
+        const i = Number(el.dataset.idx);
+        const f = el.dataset.field;
+        if (!medications[i]) return;
+        medications[i][f] = el.value;
+      };
+      el.addEventListener(el.tagName === "SELECT" ? "change" : "input", handler);
+    });
     document.querySelectorAll("#medsTableHost .med-disp-cb").forEach((cb) => {
       cb.addEventListener("change", () => {
         const i = Number(cb.dataset.idx);
@@ -1254,10 +1779,11 @@ async function openGiveMedicineDrawer(existing) {
         nameEl.focus();
         return;
       }
+      const freqVal = (document.getElementById("medFreqSelect").value || "").trim();
       medications.push({
         name,
         dosage: (document.getElementById("medDosageInput").value || "").trim(),
-        frequency: (document.getElementById("medFreqSelect").value || "").trim(),
+        frequency: freqVal,
         days: (document.getElementById("medDaysInput").value || "").trim(),
         qty: (document.getElementById("medQtyInput").value || "").trim(),
         notes: (document.getElementById("medNotesInput").value || "").trim(),
@@ -1276,7 +1802,7 @@ async function openGiveMedicineDrawer(existing) {
       return;
     }
     const diag = document.getElementById("medDiagnosisInput")?.value || existing.diagnosis || "";
-    printPrescriptionSlip(existing, medications, diag);
+    printPrescriptionSlip(existing, medications, diag, detail.patient || null);
   });
 
   const saveMedicine = async (finishVisit = false) => {
@@ -1634,7 +2160,7 @@ function printVisitReport(appt, detail) {
       <div>Doctor Signature: _______________________</div>
     </div>`;
 
-  win.document.write(buildBrandedPrintHtml(appt, { bodyHtml }));
+  win.document.write(buildBrandedPrintHtml(appt, { bodyHtml, reportType: "visit_report" }));
   win.document.close();
 }
 
@@ -1696,8 +2222,9 @@ async function openVisitReportDrawer(existing) {
 
         <div class="drawer-footer" style="justify-content:space-between; flex-wrap:wrap; gap:8px">
           <button type="button" class="btn btn-subtle" onclick="closeDrawer()">Close</button>
-          <div style="display:flex; gap:8px">
+          <div style="display:flex; gap:8px; flex-wrap:wrap">
             <button type="button" class="btn btn-outline" onclick="closeDrawer(); navigate('patient-detail',{patientId:'${esc(existing.patient_id)}'})">Open Patient Timeline</button>
+            ${meds.length ? `<button type="button" id="btnPrintCompletedOrdonnance" class="btn btn-outline">&#128138; Print Ordonnance</button>` : ""}
             <button type="button" id="btnPrintVisitReport" class="btn btn-primary">&#128424; Print Visit Report</button>
           </div>
         </div>
@@ -1705,6 +2232,12 @@ async function openVisitReportDrawer(existing) {
     `
   );
 
+  const ordBtn = document.getElementById("btnPrintCompletedOrdonnance");
+  if (ordBtn) {
+    ordBtn.addEventListener("click", () => {
+      printPrescriptionSlip(existing, meds, existing.diagnosis || "", detail.patient || null);
+    });
+  }
   document.getElementById("btnPrintVisitReport").addEventListener("click", () => {
     printVisitReport(existing, detail);
   });

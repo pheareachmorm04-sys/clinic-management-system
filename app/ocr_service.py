@@ -13,11 +13,14 @@ import json
 import mimetypes
 import os
 import re
+import shutil
 import subprocess
+import sys
 import tempfile
 import urllib.error
 import urllib.request
 import uuid
+import zlib
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -26,6 +29,9 @@ from .database import DB_PATH, db_session
 from .status_engine import calculate_status
 
 WIN_OCR_SCRIPT = Path(__file__).resolve().parent / "win_ocr.ps1"
+WIN_PDF_RENDER_SCRIPT = Path(__file__).resolve().parent / "win_pdf_render.ps1"
+MAC_OCR_SCRIPT = Path(__file__).resolve().parent / "mac_ocr.swift"
+MAC_PDF_RENDER_SCRIPT = Path(__file__).resolve().parent / "mac_pdf_render.swift"
 
 # Bilingual English / French / Common Clinic Lab Aliases -> Canonical TestName
 TEST_ALIASES = {
@@ -272,7 +278,7 @@ def _extract_via_openai_compat_vision(
     payload = {
         "model": model_id,
         "temperature": 0.1,
-        "max_tokens": 2048,
+        "max_tokens": 4096,
         "response_format": {"type": "json_object"},
         "messages": [
             {
@@ -296,7 +302,7 @@ def _extract_via_openai_compat_vision(
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=35) as resp:
+        with urllib.request.urlopen(req, timeout=60) as resp:
             body = json.loads(resp.read().decode("utf-8"))
         text = body["choices"][0]["message"]["content"]
         text = re.sub(r"^```json\s*|\s*```$", "", text.strip())
@@ -315,7 +321,7 @@ LAB_EXTRACTION_PROMPT = (
     '{"clinicName":"","patientName":"","patientId":"","gender":"","phone":"","testDate":"YYYY-MM-DD","diagnosis":"",'
     '"results":[{"testName":"","resultValue":0,"qualitativeValue":"","unit":"","normalMin":null,"normalMax":null}]}\n'
     "Rules:\n"
-    "- Extract ALL lab test rows (e.g., WBC, RBC, Hemoglobin, Hematocrit, MCV, MCH, MCHC, RDW, MPV, Platelets, "
+    "- Extract ALL lab test rows across ALL pages of the document (e.g., WBC, RBC, Hemoglobin, Hematocrit, MCV, MCH, MCHC, RDW, MPV, Platelets, "
     "Neutrophils%, Lymphocytes%, Monocytes%, Eosinophils%, Basophils%, Neutrophils#, Lymphocytes#, Monocytes#, "
     "Eosinophils#, Basophils#, Glucose, HbA1c, CRP, Creatinine, AST, ALT, etc.).\n"
     "- Use numbers for resultValue, normalMin, normalMax (or null if non-numeric/absent).\n"
@@ -394,7 +400,7 @@ def _extract_via_groq_vision(file_bytes: bytes, filename: str, api_key: str, cus
         payload = {
             "model": model_id,
             "temperature": 0.1,
-            "max_completion_tokens": 2048,
+            "max_completion_tokens": 4096,
             "response_format": {"type": "json_object"},
             "messages": [
                 {
@@ -437,13 +443,19 @@ def _extract_via_groq_vision(file_bytes: bytes, filename: str, api_key: str, cus
     return None, last_err or "No active Groq vision model found on this API key.", ""
 
 
-def _extract_via_gemini_vision(file_bytes: bytes, filename: str, api_key: str) -> Tuple[Optional[Dict[str, Any]], str]:
+def _extract_via_gemini_vision(
+    file_bytes: bytes,
+    filename: str,
+    api_key: str,
+    custom_model: str = "",
+) -> Tuple[Optional[Dict[str, Any]], str]:
     """Use Gemini Vision API (stdlib urllib) to extract structured lab results from ANY clinic template."""
     mime, _ = mimetypes.guess_type(filename)
     if not mime:
         ext = Path(filename).suffix.lower()
         mime = "application/pdf" if ext == ".pdf" else "image/jpeg"
     b64 = base64.b64encode(file_bytes).decode("ascii")
+    model_id = (custom_model or "gemini-2.0-flash").strip()
 
     payload = {
         "contents": [
@@ -454,9 +466,9 @@ def _extract_via_gemini_vision(file_bytes: bytes, filename: str, api_key: str) -
                 ]
             }
         ],
-        "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"},
+        "generationConfig": {"temperature": 0.1, "maxOutputTokens": 4096, "responseMimeType": "application/json"},
     }
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={api_key}"
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent?key={api_key}"
     req = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
@@ -464,16 +476,98 @@ def _extract_via_gemini_vision(file_bytes: bytes, filename: str, api_key: str) -
         headers={"Content-Type": "application/json"},
     )
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        with urllib.request.urlopen(req, timeout=60) as resp:
             body = json.loads(resp.read().decode("utf-8"))
         text = body["candidates"][0]["content"]["parts"][0]["text"]
         text = re.sub(r"^```json\s*|\s*```$", "", text.strip())
         return json.loads(text), ""
     except urllib.error.HTTPError as exc:
         err_body = exc.read().decode("utf-8", errors="ignore")[:240]
-        return None, f"Gemini API HTTP {exc.code}: {err_body}"
+        return None, f"Gemini API ({model_id}) HTTP {exc.code}: {err_body}"
     except Exception as exc:
-        return None, f"Gemini API error: {exc}"
+        return None, f"Gemini API ({model_id}) error: {exc}"
+
+
+def _extract_via_ai_text(
+    raw_text: str,
+    api_key: str,
+    provider: str,
+    custom_model: str = "",
+    base_url: str = "",
+    ai_name: str = "",
+) -> Tuple[Optional[Dict[str, Any]], str, str]:
+    """Send extracted multi-page PDF text to any configured AI provider (works on Windows, macOS, and Linux)."""
+    clipped = raw_text.strip()[:28000]
+    if not clipped:
+        return None, "No text extracted from PDF.", ""
+
+    prompt = f"{LAB_EXTRACTION_PROMPT}\n\nClinic Lab Report Text:\n{clipped}"
+    clean_key = re.sub(r"^bearer\s+", "", api_key.strip(), flags=re.IGNORECASE).strip().strip('"').strip("'")
+
+    if provider == "gemini":
+        model_id = (custom_model or "gemini-2.0-flash").strip()
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent?key={clean_key}"
+        payload = {
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {"temperature": 0.1, "maxOutputTokens": 4096, "responseMimeType": "application/json"},
+        }
+        req = urllib.request.Request(
+            url, data=json.dumps(payload).encode("utf-8"), method="POST", headers={"Content-Type": "application/json"}
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+            text = body["candidates"][0]["content"]["parts"][0]["text"]
+            text = re.sub(r"^```json\s*|\s*```$", "", text.strip())
+            return json.loads(text), "", f"{ai_name or 'Gemini'} ({model_id} · PDF Text)"
+        except Exception as exc:
+            return None, f"Gemini text API error: {exc}", ""
+
+    if provider == "groq":
+        endpoint = "https://api.groq.com/openai/v1/chat/completions"
+        model_id = (custom_model or "llama-3.3-70b-versatile").strip()
+    elif provider == "openrouter":
+        endpoint = (base_url or "https://openrouter.ai/api/v1/chat/completions").strip()
+        model_id = (custom_model or "google/gemini-2.0-flash-001").strip()
+    elif provider == "openai":
+        endpoint = (base_url or "https://api.openai.com/v1/chat/completions").strip()
+        model_id = (custom_model or "gpt-4o-mini").strip()
+    else:
+        endpoint = (base_url or "https://api.openai.com/v1/chat/completions").strip()
+        model_id = (custom_model or "gpt-4o-mini").strip()
+
+    clean_url = endpoint.rstrip("/")
+    if not clean_url.endswith("/chat/completions"):
+        clean_url = f"{clean_url}/chat/completions"
+
+    payload = {
+        "model": model_id,
+        "temperature": 0.1,
+        "max_tokens": 4096,
+        "response_format": {"type": "json_object"},
+        "messages": [{"role": "user", "content": prompt}],
+    }
+    req = urllib.request.Request(
+        clean_url,
+        data=json.dumps(payload).encode("utf-8"),
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {clean_key}",
+            "User-Agent": "ClinicLab-OCR/1.0",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+        text = body["choices"][0]["message"]["content"]
+        text = re.sub(r"^```json\s*|\s*```$", "", text.strip())
+        return json.loads(text), "", f"{ai_name or provider.title()} ({model_id} · PDF Text)"
+    except urllib.error.HTTPError as exc:
+        err_body = exc.read().decode("utf-8", errors="ignore")[:240]
+        return None, f"{ai_name or provider} ({model_id}) HTTP {exc.code}: {err_body}", ""
+    except Exception as exc:
+        return None, f"{ai_name or provider} ({model_id}) error: {exc}", ""
 
 
 def _parse_date_any(text: str) -> Optional[str]:
@@ -490,12 +584,241 @@ def _parse_date_any(text: str) -> Optional[str]:
     return None
 
 
+def _render_pdf_pages_to_png(file_bytes: bytes, max_pages: int = 10) -> List[bytes]:
+    """Render each page of a PDF into PNG bytes (Windows WinRT, macOS PDFKit, Poppler pdftoppm, or PyMuPDF)."""
+    # 1. Windows built-in WinRT PDF renderer (zero pip dependencies)
+    if os.name == "nt" and WIN_PDF_RENDER_SCRIPT.exists():
+        tmp_dir = None
+        try:
+            tmp_dir = tempfile.mkdtemp(prefix="clinic_pdf_")
+            pdf_path = Path(tmp_dir) / "input.pdf"
+            out_dir = Path(tmp_dir) / "pages"
+            pdf_path.write_bytes(file_bytes)
+            proc = subprocess.run(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    str(WIN_PDF_RENDER_SCRIPT),
+                    "-PdfPath",
+                    str(pdf_path),
+                    "-OutDir",
+                    str(out_dir),
+                    "-MaxPages",
+                    str(max_pages),
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=60,
+            )
+            if proc.returncode == 0 and out_dir.exists():
+                page_files = sorted(out_dir.glob("page_*.png"))
+                if page_files:
+                    return [p.read_bytes() for p in page_files]
+        except Exception:
+            pass
+        finally:
+            if tmp_dir and os.path.exists(tmp_dir):
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    # 2. macOS built-in PDFKit renderer via Swift (zero pip dependencies)
+    if sys.platform == "darwin" and MAC_PDF_RENDER_SCRIPT.exists() and shutil.which("swift"):
+        tmp_dir = None
+        try:
+            tmp_dir = tempfile.mkdtemp(prefix="clinic_mac_pdf_")
+            pdf_path = Path(tmp_dir) / "input.pdf"
+            out_dir = Path(tmp_dir) / "pages"
+            pdf_path.write_bytes(file_bytes)
+            proc = subprocess.run(
+                ["swift", str(MAC_PDF_RENDER_SCRIPT), str(pdf_path), str(out_dir), str(max_pages)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=90,
+            )
+            if proc.returncode == 0 and out_dir.exists():
+                page_files = sorted(out_dir.glob("page_*.png"))
+                if page_files:
+                    return [p.read_bytes() for p in page_files]
+        except Exception:
+            pass
+        finally:
+            if tmp_dir and os.path.exists(tmp_dir):
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    # 3. Cross-platform Poppler pdftoppm (macOS Homebrew / Linux / Docker)
+    pdftoppm = shutil.which("pdftoppm")
+    if pdftoppm:
+        tmp_dir = None
+        try:
+            tmp_dir = tempfile.mkdtemp(prefix="clinic_ppm_")
+            pdf_path = Path(tmp_dir) / "input.pdf"
+            prefix = Path(tmp_dir) / "page"
+            pdf_path.write_bytes(file_bytes)
+            proc = subprocess.run(
+                [pdftoppm, "-png", "-r", "160", "-f", "1", "-l", str(max_pages), str(pdf_path), str(prefix)],
+                capture_output=True,
+                timeout=60,
+            )
+            if proc.returncode == 0:
+                page_files = sorted(Path(tmp_dir).glob("page-*.png"))
+                if page_files:
+                    return [p.read_bytes() for p in page_files]
+        except Exception:
+            pass
+        finally:
+            if tmp_dir and os.path.exists(tmp_dir):
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    # 4. Optional PyMuPDF (fitz) fallback on any OS
+    try:
+        import fitz  # type: ignore
+
+        doc = fitz.open(stream=file_bytes, filetype="pdf")
+        pages: List[bytes] = []
+        for idx in range(min(len(doc), max_pages)):
+            pix = doc[idx].get_pixmap(dpi=160)
+            pages.append(pix.tobytes("png"))
+        doc.close()
+        return pages
+    except Exception:
+        return []
+
+
+def _unescape_pdf_literal(raw: str) -> str:
+    """Decode PDF string literal escape sequences inside (...)."""
+    out: List[str] = []
+    i = 0
+    n = len(raw)
+    escapes = {"n": "\n", "r": "\n", "t": "\t", "b": "\b", "f": "\f", "(": "(", ")": ")", "\\": "\\"}
+    while i < n:
+        ch = raw[i]
+        if ch == "\\" and i + 1 < n:
+            nxt = raw[i + 1]
+            if nxt in escapes:
+                out.append(escapes[nxt])
+                i += 2
+                continue
+            if nxt in "\r\n":
+                i += 2 + (1 if nxt == "\r" and i + 2 < n and raw[i + 2] == "\n" else 0)
+                continue
+            if nxt in "01234567":
+                oct_digits = nxt
+                j = i + 2
+                while j < n and len(oct_digits) < 3 and raw[j] in "01234567":
+                    oct_digits += raw[j]
+                    j += 1
+                try:
+                    out.append(chr(int(oct_digits, 8)))
+                except ValueError:
+                    pass
+                i = j
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _extract_pdf_strings_from_segment(seg: str) -> List[str]:
+    """Extract PDF literal strings (...) before Tj / TJ operators, supporting balanced & escaped parens."""
+    results: List[str] = []
+    i = 0
+    n = len(seg)
+    while i < n:
+        ch = seg[i]
+        if ch == "(":
+            depth = 1
+            j = i + 1
+            buf: List[str] = []
+            while j < n and depth > 0:
+                c = seg[j]
+                if c == "\\" and j + 1 < n:
+                    buf.append(c)
+                    buf.append(seg[j + 1])
+                    j += 2
+                    continue
+                if c == "(":
+                    depth += 1
+                    buf.append(c)
+                elif c == ")":
+                    depth -= 1
+                    if depth > 0:
+                        buf.append(c)
+                else:
+                    buf.append(c)
+                j += 1
+            results.append(_unescape_pdf_literal("".join(buf)))
+            i = j
+        else:
+            i += 1
+    return results
+
+
+def _extract_pdf_text_stdlib(file_bytes: bytes) -> str:
+    """Zero-dependency multi-page PDF text extractor supporting uncompressed & FlateDecode streams."""
+    lines: List[str] = []
+    stream_re = re.compile(rb"stream\r?\n(.*?)\r?\nendstream", re.DOTALL)
+
+    for match in stream_re.finditer(file_bytes):
+        raw_stream = match.group(1)
+        data = raw_stream
+        try:
+            data = zlib.decompress(raw_stream)
+        except Exception:
+            try:
+                data = zlib.decompress(raw_stream, -zlib.MAX_WBITS)
+            except Exception:
+                data = raw_stream
+
+        text = data.decode("latin-1", errors="ignore")
+        if "Tj" not in text and "TJ" not in text:
+            continue
+
+        # Split by text positioning / line operators so each row stays on its own line
+        segments = re.split(r"\b(?:T\*|Td|TD|Tm|ET)\b", text)
+        for seg in segments:
+            if "Tj" not in seg and "TJ" not in seg:
+                continue
+            parts = _extract_pdf_strings_from_segment(seg)
+            joined = re.sub(r"\s+", " ", "".join(parts)).strip()
+            if joined:
+                lines.append(joined)
+
+    return "\n".join(lines)
+
+
+def _reconstruct_ocr_rows(words: List[Dict[str, Any]]) -> str:
+    """Group OCR word bounding boxes into visual horizontal text lines."""
+    if not words:
+        return ""
+    sorted_words = sorted(words, key=lambda w: (float(w.get("y", 0)), float(w.get("x", 0))))
+    rows: List[List[Dict[str, Any]]] = []
+    for w in sorted_words:
+        y = float(w.get("y", 0))
+        h = float(w.get("h", 14))
+        if not rows or abs(y - float(rows[-1][0].get("y", 0))) > max(12.0, h * 0.72):
+            rows.append([w])
+        else:
+            rows[-1].append(w)
+
+    lines = []
+    for r in rows:
+        r.sort(key=lambda w: float(w.get("x", 0)))
+        lines.append(" ".join(str(w.get("t", "")) for w in r))
+    return "\n".join(lines)
+
+
 def _extract_via_windows_ocr(file_bytes: bytes, filename: str) -> str:
-    """Run built-in Windows WinRT OCR (zero install) and reconstruct visual horizontal rows."""
+    """Run built-in Windows WinRT OCR (zero install) on images or multi-page PDFs."""
     if os.name != "nt" or not WIN_OCR_SCRIPT.exists():
         return ""
     ext = Path(filename).suffix.lower()
-    if ext not in {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp"}:
+    if ext not in {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp", ".pdf"}:
         return ""
 
     tmp_path = None
@@ -509,31 +832,72 @@ def _extract_via_windows_ocr(file_bytes: bytes, filename: str) -> str:
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=25,
+            timeout=90 if ext == ".pdf" else 25,
         )
         if proc.returncode != 0 or not proc.stdout.strip():
             return ""
-        words = json.loads(proc.stdout.strip())
-        if isinstance(words, dict):
-            words = [words]
+        parsed = json.loads(proc.stdout.strip())
+        if isinstance(parsed, dict) and isinstance(parsed.get("pages"), list):
+            page_texts: List[str] = []
+            for p_obj in parsed["pages"]:
+                p_num = p_obj.get("page", "")
+                p_words = p_obj.get("words") or []
+                if isinstance(p_words, dict):
+                    p_words = [p_words]
+                p_text = _reconstruct_ocr_rows(p_words)
+                if p_text.strip():
+                    page_texts.append(f"--- Page {p_num} ---\n{p_text}")
+            return "\n\n".join(page_texts)
+
+        words = [parsed] if isinstance(parsed, dict) else parsed
         if not isinstance(words, list) or not words:
             return ""
+        return _reconstruct_ocr_rows(words)
+    except Exception:
+        return ""
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
 
-        words.sort(key=lambda w: (float(w.get("y", 0)), float(w.get("x", 0))))
-        rows: List[List[Dict[str, Any]]] = []
-        for w in words:
-            y = float(w.get("y", 0))
-            h = float(w.get("h", 14))
-            if not rows or abs(y - float(rows[-1][0].get("y", 0))) > max(12.0, h * 0.72):
-                rows.append([w])
-            else:
-                rows[-1].append(w)
 
-        lines = []
-        for r in rows:
-            r.sort(key=lambda w: float(w.get("x", 0)))
-            lines.append(" ".join(str(w.get("t", "")) for w in r))
-        return "\n".join(lines)
+def _extract_via_macos_ocr(file_bytes: bytes, filename: str) -> str:
+    """Run built-in macOS Vision OCR (zero pip install) on images or multi-page PDFs."""
+    if sys.platform != "darwin" or not MAC_OCR_SCRIPT.exists() or not shutil.which("swift"):
+        return ""
+    ext = Path(filename).suffix.lower()
+    if ext not in {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp", ".pdf"}:
+        return ""
+
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=ext) as tf:
+            tf.write(file_bytes)
+            tmp_path = tf.name
+        proc = subprocess.run(
+            ["swift", str(MAC_OCR_SCRIPT), tmp_path, "15"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=90 if ext == ".pdf" else 35,
+        )
+        if proc.returncode != 0 or not proc.stdout.strip():
+            return ""
+        parsed = json.loads(proc.stdout.strip())
+        if isinstance(parsed, dict) and isinstance(parsed.get("pages"), list):
+            page_texts: List[str] = []
+            for p_obj in parsed["pages"]:
+                p_num = p_obj.get("page", "")
+                p_lines = [str(ln) for ln in (p_obj.get("lines") or []) if str(ln).strip()]
+                if p_lines:
+                    page_texts.append(f"--- Page {p_num} ---\n" + "\n".join(p_lines))
+            return "\n\n".join(page_texts)
+        if isinstance(parsed, dict) and isinstance(parsed.get("lines"), list):
+            return "\n".join(str(ln) for ln in parsed["lines"] if str(ln).strip())
+        return ""
     except Exception:
         return ""
     finally:
@@ -545,8 +909,36 @@ def _extract_via_windows_ocr(file_bytes: bytes, filename: str) -> str:
 
 
 def extract_text_from_file(file_bytes: bytes, filename: str) -> Tuple[str, str]:
-    """Extract text from image/PDF/text file. Returns (text, engine_name)."""
+    """Extract text from image/PDF/text file (including multi-page PDFs on Windows & macOS). Returns (text, engine_name)."""
     ext = Path(filename).suffix.lower()
+
+    if ext == ".pdf":
+        # 1. Pure-Python multi-page PDF text stream extraction (fast, cross-platform)
+        pdf_text = _extract_pdf_text_stdlib(file_bytes)
+        if len(pdf_text.strip()) >= 40:
+            if not re.search(r"\d+(?:\.\d+)?", pdf_text):
+                if os.name == "nt":
+                    win_pdf_text = _extract_via_windows_ocr(file_bytes, filename)
+                    if len(win_pdf_text.strip()) > len(pdf_text.strip()):
+                        return win_pdf_text, "Windows Built-in PDF OCR"
+                elif sys.platform == "darwin":
+                    mac_pdf_text = _extract_via_macos_ocr(file_bytes, filename)
+                    if len(mac_pdf_text.strip()) > len(pdf_text.strip()):
+                        return mac_pdf_text, "macOS Vision PDF OCR"
+            return pdf_text, "PDF Multi-Page Text Parser"
+
+        # 2. Scanned / image-based multi-page PDF -> native OS OCR (Windows WinRT or macOS Vision)
+        if os.name == "nt":
+            win_pdf_text = _extract_via_windows_ocr(file_bytes, filename)
+            if win_pdf_text.strip():
+                return win_pdf_text, "Windows Built-in PDF OCR"
+        elif sys.platform == "darwin":
+            mac_pdf_text = _extract_via_macos_ocr(file_bytes, filename)
+            if mac_pdf_text.strip():
+                return mac_pdf_text, "macOS Vision PDF OCR"
+
+        if pdf_text.strip():
+            return pdf_text, "PDF Multi-Page Text Parser"
 
     if ext in {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp"}:
         # 1. Try optional pytesseract if installed
@@ -561,12 +953,17 @@ def extract_text_from_file(file_bytes: bytes, filename: str) -> Tuple[str, str]:
         except Exception:
             pass
 
-        # 2. Built-in Windows WinRT OCR (zero install!)
-        win_text = _extract_via_windows_ocr(file_bytes, filename)
-        if win_text.strip():
-            return win_text, "Windows Built-in OCR"
+        # 2. Native OS OCR (Windows WinRT OCR or macOS Vision OCR — zero pip install!)
+        if os.name == "nt":
+            win_text = _extract_via_windows_ocr(file_bytes, filename)
+            if win_text.strip():
+                return win_text, "Windows Built-in OCR"
+        elif sys.platform == "darwin":
+            mac_text = _extract_via_macos_ocr(file_bytes, filename)
+            if mac_text.strip():
+                return mac_text, "macOS Vision OCR"
 
-    # 3. Text / PDF stream fallback
+    # 3. Text / raw fallback
     decoded = file_bytes.decode("latin-1", errors="ignore")
     chunks = re.findall(r"[A-Za-z0-9][A-Za-z0-9\s:.,/%()\-]{4,140}", decoded)
     return "\n".join(chunks), "Text/PDF Parser"
@@ -745,27 +1142,81 @@ def preview_ocr_report(
     ai_name = ai_cfg["name"] or provider.title()
     ai_error = ""
     if api_key and file_bytes and filename:
-        if provider == "groq":
-            ai_data, ai_error, used_model = _extract_via_groq_vision(file_bytes, filename, api_key, custom_model)
-            engine_label = f"{ai_name} ({used_model})" if used_model else ai_name
-        elif provider == "gemini":
-            ai_data, ai_error = _extract_via_gemini_vision(file_bytes, filename, api_key)
-            engine_label = f"{ai_name} (Gemini Vision)"
-        elif provider == "openai":
+        ext = Path(filename).suffix.lower()
+        is_pdf = ext == ".pdf" or file_bytes.lstrip()[:5] == b"%PDF-"
+
+        def _call_image_provider(img_bytes: bytes, img_name: str) -> Tuple[Optional[Dict[str, Any]], str, str]:
+            if provider == "groq":
+                d, e, m = _extract_via_groq_vision(img_bytes, img_name, api_key, custom_model)
+                return d, e, (f"{ai_name} ({m})" if m else ai_name)
+            if provider == "openai":
+                model_id = custom_model or "gpt-4o-mini"
+                url = base_url or "https://api.openai.com/v1/chat/completions"
+                d, e, m = _extract_via_openai_compat_vision(img_bytes, img_name, api_key, model_id, url, "OpenAI")
+                return d, e, (f"{ai_name} ({m})" if m else ai_name)
+            if provider == "openrouter":
+                model_id = custom_model or "google/gemini-2.0-flash-001"
+                url = base_url or "https://openrouter.ai/api/v1/chat/completions"
+                d, e, m = _extract_via_openai_compat_vision(img_bytes, img_name, api_key, model_id, url, "OpenRouter")
+                return d, e, (f"{ai_name} ({m})" if m else ai_name)
             model_id = custom_model or "gpt-4o-mini"
             url = base_url or "https://api.openai.com/v1/chat/completions"
-            ai_data, ai_error, used_model = _extract_via_openai_compat_vision(file_bytes, filename, api_key, model_id, url, "OpenAI")
-            engine_label = f"{ai_name} ({used_model})" if used_model else ai_name
-        elif provider == "openrouter":
-            model_id = custom_model or "google/gemini-2.0-flash-001"
-            url = base_url or "https://openrouter.ai/api/v1/chat/completions"
-            ai_data, ai_error, used_model = _extract_via_openai_compat_vision(file_bytes, filename, api_key, model_id, url, "OpenRouter")
-            engine_label = f"{ai_name} ({used_model})" if used_model else ai_name
+            d, e, m = _extract_via_openai_compat_vision(img_bytes, img_name, api_key, model_id, url, ai_name)
+            return d, e, (f"{ai_name} ({m})" if m else ai_name)
+
+        ai_data = None
+        engine_label = ai_name
+        if provider == "gemini":
+            ai_data, ai_error = _extract_via_gemini_vision(file_bytes, filename, api_key, custom_model)
+            engine_label = f"{ai_name} ({custom_model or 'Gemini Vision'})"
+        elif is_pdf:
+            page_pngs = _render_pdf_pages_to_png(file_bytes, max_pages=10)
+            if page_pngs:
+                merged_meta: Dict[str, str] = {}
+                merged_results: List[Dict[str, Any]] = []
+                seen_keys = set()
+                page_errors: List[str] = []
+                for idx, png_bytes in enumerate(page_pngs, 1):
+                    p_data, p_err, p_label = _call_image_provider(png_bytes, f"page_{idx}.png")
+                    if p_label:
+                        engine_label = f"{p_label} · {len(page_pngs)}p PDF"
+                    if p_err:
+                        page_errors.append(f"Page {idx}: {p_err}")
+                    if p_data and isinstance(p_data.get("results"), list):
+                        for k in meta:
+                            if not merged_meta.get(k) and p_data.get(k):
+                                merged_meta[k] = str(p_data[k])
+                        for item in p_data["results"]:
+                            dedup = (
+                                str(item.get("testName") or "").strip().lower(),
+                                item.get("resultValue"),
+                                str(item.get("qualitativeValue") or "").strip().lower(),
+                            )
+                            if dedup[0] and dedup not in seen_keys:
+                                seen_keys.add(dedup)
+                                merged_results.append(item)
+                if merged_results:
+                    ai_data = {**merged_meta, "results": merged_results}
+                    ai_error = ""
+                elif page_errors:
+                    ai_error = page_errors[0]
+            # Cross-platform AI PDF Text fallback (works on macOS, Linux/Docker, Windows even without PDF-to-PNG)
+            if not ai_data:
+                pdf_text, _ = extract_text_from_file(file_bytes, filename)
+                if len(pdf_text.strip()) >= 20:
+                    t_data, t_err, t_label = _extract_via_ai_text(
+                        pdf_text, api_key, provider, custom_model, base_url, ai_name
+                    )
+                    if t_data and isinstance(t_data.get("results"), list):
+                        ai_data = t_data
+                        ai_error = ""
+                        engine_label = t_label
+                    elif t_err and not ai_error:
+                        ai_error = t_err
+                elif not ai_error:
+                    ai_error = f"{ai_name} could not render PDF pages; falling back to local PDF parser."
         else:
-            model_id = custom_model or "gpt-4o-mini"
-            url = base_url or "https://api.openai.com/v1/chat/completions"
-            ai_data, ai_error, used_model = _extract_via_openai_compat_vision(file_bytes, filename, api_key, model_id, url, ai_name)
-            engine_label = f"{ai_name} ({used_model})" if used_model else ai_name
+            ai_data, ai_error, engine_label = _call_image_provider(file_bytes, filename)
 
         if ai_data and isinstance(ai_data.get("results"), list):
             engine = engine_label
@@ -794,7 +1245,7 @@ def preview_ocr_report(
         "extractedCount": len(enriched),
         "extractedResults": enriched,
         "learnedKeys": learned_keys,
-        "ocrPreview": preview_text[:2500],
+        "ocrPreview": preview_text[:6000],
     }
 
 

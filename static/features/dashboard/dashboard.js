@@ -298,39 +298,15 @@ async function renderDashboard() {
       ${renderKpiCard("Abnormal Results", m.abnormalResultsCount, `${m.highResultsCount} High · ${m.lowResultsCount} Low · ${m.criticalResultsCount} Critical`, "danger")}
     </div>
 
-    <div class="card">
+    <div class="card dash-cal-card">
       <div class="card-header">
         <h2 class="card-title">&#128197; Pending Appointments Calendar</h2>
         <button class="btn btn-outline btn-sm" onclick="navigate('appointments')">Open All Appointments</button>
       </div>
       <div id="dashCalendarHost"></div>
     </div>
-
-    <div class="grid-3">
-      <div class="card">
-        <div class="card-header"><h2 class="card-title">Test Results by Month</h2></div>
-        <div class="chart-box">${renderBarChart(data.charts.resultsByMonth, "month", "total")}</div>
-      </div>
-      <div class="card">
-        <div class="card-header"><h2 class="card-title">Top Test Types</h2></div>
-        <div class="chart-box">${renderBarChart(data.charts.topTestTypes, "test_name", "count")}</div>
-      </div>
-      <div class="card">
-        <div class="card-header"><h2 class="card-title">Abnormal Results Trend</h2></div>
-        <div class="chart-box">${renderBarChart(data.charts.abnormalTrend, "month", "abnormal", true)}</div>
-      </div>
-    </div>
-
-    <div class="card">
-      <div class="card-header">
-        <h2 class="card-title">Recent Uploaded Scans &amp; Reports</h2>
-        <button class="btn btn-outline btn-sm" onclick="navigate('patients')">Open Patients</button>
-      </div>
-      ${DataTable.render("dashboard_reports", data.recentReports)}
-    </div>
   `;
 
   _renderPendingCalendarSection(pendingAppointments);
-  applyAllTableColumnPrefs();
 }
 
